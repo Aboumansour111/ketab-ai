@@ -33,6 +33,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.saveable.rememberSaveable
 
 private val faDigits = "۰۱۲۳۴۵۶۷۸۹"
 fun Int.fa() = toString().map { if (it.isDigit()) faDigits[it - '0'] else it }.joinToString("")
