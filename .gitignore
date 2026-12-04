@@ -1,0 +1,6 @@
+server/books/*.json
+server/state.db
+server/.env
+server/venv/
+__pycache__/
+*.pdf
