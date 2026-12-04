@@ -50,7 +50,7 @@ fun Header(title: String, subtitle: String? = null, action: @Composable RowScope
 }
 
 /* ───────────── پرسش ───────────── */
-private val suggestions = listOf("چرا امام حسین به عراق رفت؟", "احکام تیمم چیست؟", "زکات به چه چیزهایی تعلق می‌گیرد؟", "نقش حضرت زینب در کربلا چه بود؟")
+private val suggestions = listOf("چرا امام حسین به عراق رفت؟", "احکام تیمم چیست؟", "زکات به چه چیزهایی تعلق می‌گیرد؟", "نقش حضرت زینب در کربلا چه بود؟", "بچه ۱۴ ساله باید نماز بخواند؟")
 
 @Composable
 fun AskScreen(vm: AppVM, open: (ReaderTarget) -> Unit) {
@@ -272,17 +272,24 @@ fun ReaderScreen(vm: AppVM, t: ReaderTarget, close: () -> Unit) {
         LinearProgressIndicator({ cur / count.toFloat() }, Modifier.fillMaxWidth().height(2.dp), color = Gold, trackColor = fg.copy(alpha = 0.1f))
         HorizontalPager(pager, Modifier.weight(1f), beyondViewportPageCount = 1) { idx ->
             val p = idx + 1
-            var text by remember(p) { mutableStateOf<String?>(null) }
+            var pg by remember(p) { mutableStateOf<Page?>(null) }
             var err by remember(p) { mutableStateOf<String?>(null) }
-            LaunchedEffect(p) { runCatching { vm.store.page(t.book, p) }.onSuccess { text = it }.onFailure { err = it.message } }
+            LaunchedEffect(p) { runCatching { vm.store.page(t.book, p) }.onSuccess { pg = it }.onFailure { err = it.message } }
             Box(Modifier.fillMaxSize()) {
                 when {
                     err != null -> Text(err!!, color = fg, modifier = Modifier.align(Alignment.Center).padding(24.dp), textAlign = TextAlign.Center)
-                    text == null -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Gold)
-                    else -> SelectionContainer {
-                        Text(if (t.highlight != null && p == t.page) highlight(text!!, t.highlight) else AnnotatedString(text!!.ifBlank { "(این صفحه متنی ندارد)" }),
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp, 16.dp, 22.dp, 40.dp),
-                            color = fg, style = MaterialTheme.typography.bodyLarge.copy(fontSize = font.sp, lineHeight = (font * 1.85f).sp), textAlign = TextAlign.Justify)
+                    pg == null -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Gold)
+                    else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp, 16.dp, 22.dp, 40.dp)) {
+                        val page = pg!!
+                        if (page.chapter.isNotBlank()) {
+                            Text(page.chapter, color = Gold, style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Gold.copy(alpha = 0.12f)).padding(10.dp, 4.dp))
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        SelectionContainer {
+                            Text(if (t.highlight != null && p == t.page) highlight(page.text, t.highlight) else AnnotatedString(page.text.ifBlank { "(این صفحه متنی ندارد)" }),
+                                color = fg, style = MaterialTheme.typography.bodyLarge.copy(fontSize = font.sp, lineHeight = (font * 1.85f).sp), textAlign = TextAlign.Justify)
+                        }
                     }
                 }
             }

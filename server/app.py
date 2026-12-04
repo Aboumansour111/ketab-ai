@@ -17,14 +17,17 @@ STOP = set(norm(w) for w in 'نظر نویسنده درباره نقش چیست 
 # books: books/<id>.json = {"id","title","author","pages":[{"page":n,"text":..}], "header_regex": optional}
 BOOKS, CHUNKS = {}, []
 for f in sorted(glob.glob(os.path.join(BASE, 'books', '*.json'))):
-    b = json.load(open(f)); BOOKS[b['id']] = b
+    b = json.load(open(f)); b['_v'] = int(os.path.getmtime(f)); BOOKS[b['id']] = b
     hdr = re.compile(b['header_regex'], re.M) if b.get('header_regex') else None
     for p in b['pages']:
         t = hdr.sub('', p['text']).strip() if hdr else p['text']
         buf = ''
-        for para in [x for x in t.split('\n') if x.strip()]:
+        paras = []
+        for x in [x for x in t.split('\n') if x.strip()]:
+            paras += re.split(r'(?<=[.!؟?])\s+', x) if len(x) > 700 else [x]
+        for para in paras:
             buf += para + ' '
-            if len(buf) > 500: CHUNKS.append((b['id'], p['page'], buf.strip())); buf = ''
+            if len(buf) > 450: CHUNKS.append((b['id'], p['page'], buf.strip())); buf = ''
         if buf.strip(): CHUNKS.append((b['id'], p['page'], buf.strip()))
 TOKS = [re.findall(r'\w+', norm(c[2])) for c in CHUNKS]
 TFS = [collections.Counter(t) for t in TOKS]
@@ -59,20 +62,53 @@ def bump(device):
     db.execute('insert into usage values(?,?,1) on conflict(day,device) do update set n=n+1', (day, device)); db.commit()
     return USER_DAILY - mine - 1
 
-SYSTEM = ('تو پاسخ‌گوی پرسش‌ها بر اساس کتاب‌های دکتر علاء سالم هستی. فقط و فقط از متن‌های داده‌شده پاسخ بده و نظر نویسنده را دقیق و امانت‌دارانه منتقل کن. '
-          'بعد از هر ادعا منبع را به شکل (نام کتاب، ص X) بیاور. اگر پاسخ در متن‌ها نبود صریح بگو در کتاب‌ها پیدا نشد و از خودت چیزی نساز. پاسخ فارسی، روان و مختصر باشد.')
+SYSTEM = (
+    'تو پژوهشگری دقیق در کتاب‌های دکتر علاء سالم هستی. فقط از متن‌های داده‌شده استفاده کن و از دانسته‌های بیرونی چیزی اضافه نکن.\n'
+    '۱) اگر متن صریحاً به پرسش پاسخ داده، همان را دقیق و امانت‌دارانه بگو.\n'
+    '۲) اگر پاسخ صریح نیست ولی قواعد، تعریف‌ها یا شرایط لازم در متن‌ها هست، استدلال کن: مقدمات را از متن بیاور و قدم‌به‌قدم به نتیجه برس، '
+    'و نتیجه را با عبارت «طبق این متن‌ها نتیجه می‌شود که…» از نقل مستقیم جدا کن. مثلاً برای «بچه ۱۴ ساله باید نماز بخواند؟» نشانه‌ها و سن بلوغ و وجوب تکلیف را از متن پیدا کن و نتیجه بگیر.\n'
+    'به همه شرایط، نشانه‌ها و استثناهای متن توجه کن؛ اگر حکم به حالت فرد بستگی دارد (مثلاً نشانه‌های دیگر، دختر یا پسر، سال قمری یا شمسی)، حالت‌ها را جدا بگو و حکم را بیش از متن تعمیم نده.\n'
+    '۳) بعد از هر مطلب منبع را به شکل (نام کتاب، ص X) بیاور.\n'
+    '۴) اگر متن‌ها برای پاسخ یا استدلال کافی نبود، صریح بگو در این کتاب‌ها پیدا نشد؛ حدس نزن.\n'
+    'پاسخ فارسی، روان، اول جمع‌بندی کوتاه و بعد توضیح باشد.')
 
-def gemini(prompt):
+EXPAND = ('برای جستجوی کلیدواژه‌ای در کتاب‌های فقهی و تاریخی شیعه، از پرسش کاربر ۴ تا ۷ عبارت جستجوی کوتاه بساز: '
+          'مفاهیم فقهی/تاریخی مرتبط، مترادف‌ها، و اصطلاحات کتابی (مثلاً «بچه ۱۴ ساله نماز» → «بلوغ»، «سن بلوغ پسر»، «نشانه‌های بلوغ»، «تکلیف»، «نماز کودک»، «احتلام»). '
+          'فقط یک آرایه JSON از رشته‌ها برگردان.')
+
+def gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
     if not KEY: raise HTTPException(503, 'کلید هوش مصنوعی روی سرور تنظیم نشده.')
-    body = {'systemInstruction': {'parts': [{'text': SYSTEM}]}, 'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
-            'generationConfig': {'temperature': 0.2, 'maxOutputTokens': 900}}
+    cfg = {'temperature': temp, 'maxOutputTokens': max_tokens}
+    if json_mode: cfg['responseMimeType'] = 'application/json'
+    body = {'systemInstruction': {'parts': [{'text': system}]}, 'contents': [{'role': 'user', 'parts': [{'text': prompt}]}], 'generationConfig': cfg}
     req = urllib.request.Request(f'https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent',
                                  data=json.dumps(body).encode(), headers={'Content-Type': 'application/json', 'x-goog-api-key': KEY})
     try:
         r = json.load(urllib.request.urlopen(req, timeout=60))
         return r['candidates'][0]['content']['parts'][0]['text']
-    except Exception as e:
+    except Exception:
         raise HTTPException(502, 'هوش مصنوعی فعلاً در دسترس نیست؛ نتایج جستجو را ببینید.')
+
+def expand(q):
+    try:
+        x = json.loads(gen(EXPAND, q, 200, 0, True))
+        return [str(i) for i in x if isinstance(i, str)][:7]
+    except Exception:
+        return []
+
+def retrieve(q, book=None, k=10):
+    """جستجوی ترکیبی: پرسش اصلی + عبارت‌های گسترش‌یافته، ادغام با Reciprocal Rank Fusion"""
+    lists = [search(q, 15, book)] + [search(e, 8, book) for e in expand(q)]
+    score, item = {}, {}
+    for li, hits in enumerate(lists):
+        w = 1.5 if li == 0 else 1.0
+        for r, h in enumerate(hits):
+            key = (h['book'], h['page'], h['text'][:40])
+            score[key] = score.get(key, 0) + w / (60 + r); item[key] = h
+    return [item[k_] for k_ in sorted(score, key=score.get, reverse=True)[:k]]
+
+def gemini(prompt):
+    return gen(SYSTEM, prompt, 1200)
 
 app = FastAPI(title='Ketab AI')
 
@@ -80,7 +116,7 @@ app = FastAPI(title='Ketab AI')
 def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': MODEL, 'key': bool(KEY)}
 
 @app.get('/books')
-def books(): return [{'id': b['id'], 'title': b['title'], 'author': b.get('author', ''), 'pages': len(b['pages'])} for b in BOOKS.values()]
+def books(): return [{'id': b['id'], 'title': b['title'], 'author': b.get('author', ''), 'pages': len(b['pages']), 'version': b['_v']} for b in BOOKS.values()]
 
 @app.get('/books/{bid}/pages')
 def pages(bid: str, start: int = 1, count: int = Query(10, le=50)):
@@ -102,7 +138,7 @@ def ask(a: Ask, x_device_id: str = Header('anon')):
     row = db.execute('select answer, sources from cache where h=?', (h,)).fetchone()
     if row: return {'answer': row[0], 'sources': json.loads(row[1]), 'cached': True}
     left = bump(x_device_id)
-    hits = search(q, 6, a.book)
+    hits = retrieve(q, a.book)
     if not hits: return {'answer': 'در کتاب‌ها مطلبی درباره این پرسش پیدا نشد.', 'sources': [], 'remaining': left}
     ctx = '\n\n'.join(f"[{x['title']}، صفحه {x['page']}]\n{x['text']}" for x in hits)
     ans = gemini(f'متن‌های کتاب:\n{ctx}\n\nپرسش: {q}')

@@ -27,7 +27,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     init { refreshBooks() }
 
     fun refreshBooks() = viewModelScope.launch {
-        runCatching { Api.books() }.onSuccess { books = it; store.saveBooks(it); booksError = null }
+        runCatching { Api.books() }.onSuccess { store.syncVersions(it); books = it; store.saveBooks(it); booksError = null; offlineTick++ }
             .onFailure { if (books.isEmpty()) booksError = it.message }
     }
     fun title(id: String) = books.firstOrNull { it.id == id }?.title ?: id

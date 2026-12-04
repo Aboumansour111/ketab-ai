@@ -16,8 +16,8 @@ import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-@Serializable data class Book(val id: String, val title: String, val author: String = "", val pages: Int)
-@Serializable data class Page(val page: Int, val text: String)
+@Serializable data class Book(val id: String, val title: String, val author: String = "", val pages: Int, val version: Long = 0)
+@Serializable data class Page(val page: Int, val text: String, val chapter: String = "")
 @Serializable data class Source(val book: String, val title: String, val page: Int)
 @Serializable data class Hit(val book: String, val title: String, val page: Int, val score: Double = 0.0, val text: String)
 @Serializable data class AskReq(val question: String, val book: String? = null)
@@ -62,7 +62,7 @@ class Store(private val ctx: Context) {
     private val json = Json { ignoreUnknownKeys = true }
     private val prefs = ctx.getSharedPreferences("ketab", Context.MODE_PRIVATE)
     private val dir = File(ctx.filesDir, "books").apply { mkdirs() }
-    private val mem = HashMap<String, MutableMap<Int, String>>()
+    private val mem = HashMap<String, MutableMap<Int, Page>>()
 
     val deviceId: String get() = prefs.getString("device", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("device", it).apply() }
     var fontSize: Float get() = prefs.getFloat("font", 18f); set(v) = prefs.edit().putFloat("font", v).apply()
@@ -80,17 +80,22 @@ class Store(private val ctx: Context) {
     fun isOffline(id: String) = File(dir, "$id.json").exists()
     fun deleteOffline(id: String) { File(dir, "$id.json").delete(); mem.remove(id) }
 
-    private fun loadOffline(id: String): MutableMap<Int, String>? = mem[id] ?: File(dir, "$id.json").takeIf { it.exists() }?.let { f ->
-        json.decodeFromString(ListSerializer(Page.serializer()), f.readText()).associate { it.page to it.text }.toMutableMap().also { mem[id] = it }
+    private fun loadOffline(id: String): MutableMap<Int, Page>? = File(dir, "$id.json").takeIf { it.exists() }?.let { f ->
+        json.decodeFromString(ListSerializer(Page.serializer()), f.readText()).associateBy { it.page }.toMutableMap().also { mem[id] = it }
     }
 
-    suspend fun page(id: String, p: Int): String = withContext(Dispatchers.IO) {
-        loadOffline(id)?.get(p)?.let { return@withContext it }
-        val m = mem.getOrPut(id) { HashMap() }
-        m[p] ?: run {
+    /** اگر نسخه کتاب روی سرور عوض شده، نسخه آفلاین و کش قدیمی را پاک کن */
+    fun syncVersions(books: List<Book>) = books.forEach { b ->
+        val old = prefs.getLong("ver_${b.id}", -1)
+        if (old != b.version) { if (old != -1L) deleteOffline(b.id); mem.remove(b.id); prefs.edit().putLong("ver_${b.id}", b.version).apply() }
+    }
+
+    suspend fun page(id: String, p: Int): Page = withContext(Dispatchers.IO) {
+        (mem[id]?.get(p)) ?: loadOffline(id)?.get(p) ?: run {
+            val m = mem.getOrPut(id) { HashMap() }
             val start = ((p - 1) / 25) * 25 + 1
-            Api.pages(id, start, 25).forEach { m[it.page] = it.text }
-            m[p] ?: ""
+            Api.pages(id, start, 25).forEach { m[it.page] = it }
+            m[p] ?: Page(p, "")
         }
     }
 
