@@ -19,3 +19,10 @@ app/src/main/java/.../
   MainActivity.kt
 ```
 آدرس سرور را در `BuildConfig.API_BASE` بگذارید؛ تا HTTPS راه نیفتاده `usesCleartextTraffic` برای IP سرور لازم است.
+
+## وضعیت پیاده‌سازی (نسخه 0.1)
+کد در `android/`: `Data.kt` (API + کش آفلاین + تنظیمات)، `AppVM.kt` (وضعیت)، `Screens.kt` (پرسش، کتابخانه، جستجو، کتاب‌خوان)، `Theme.kt` (رنگ‌ها، فونت وزیرمتن، markdown ساده)، `MainActivity.kt` (ناوبری).
+
+**بیلد:** هر push روی `android/**` → GitHub Actions (`.github/workflows/android.yml`) فونت وزیرمتن را دانلود، APK را با کلید debug امضا و در Releases منتشر می‌کند. لوکال: Android Studio → پوشه `android` را باز کنید (فونت‌ها را در `app/src/main/res/font` با نام‌های `vazirmatn_regular.ttf` و `vazirmatn_bold.ttf` بگذارید).
+
+**امضا:** APK با `app/ketab-release.p12` امضا می‌شود (رمز در `app/build.gradle.kts`) تا آپدیت‌ها روی نسخه قبلی نصب شوند. برای انتشار عمومی، رمز را به GitHub Secrets منتقل کنید؛ این فایل را گم نکنید.
