@@ -1,0 +1,111 @@
+import os, re, json, math, glob, time, sqlite3, hashlib, collections, urllib.request
+from fastapi import FastAPI, HTTPException, Header, Query
+from pydantic import BaseModel
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+MODEL = os.environ.get('GEMINI_MODEL', 'gemini-3.1-flash-lite')
+KEY = os.environ.get('GEMINI_API_KEY', '')
+USER_DAILY = int(os.environ.get('USER_DAILY_LIMIT', '20'))
+GLOBAL_DAILY = int(os.environ.get('GLOBAL_DAILY_LIMIT', '1000'))
+
+def norm(s):
+    s = s.replace('\u200c', '').replace('ي', 'ی').replace('ك', 'ک').replace('ة', 'ه')
+    s = re.sub('[أإآ]', 'ا', s); s = re.sub('[\u064b-\u065f\u0670]', '', s)
+    return re.sub(r'ا?ل+ا?', 'ل', s)
+STOP = set(norm(w) for w in 'نظر نویسنده درباره نقش چیست چه چی است بود در از به با که این آن را و یا هم برای کتاب چگونه چرا کیست کرد کردن میگوید می گوید دارد ها های حضرت امام علیه السلام'.split())
+
+# books: books/<id>.json = {"id","title","author","pages":[{"page":n,"text":..}], "header_regex": optional}
+BOOKS, CHUNKS = {}, []
+for f in sorted(glob.glob(os.path.join(BASE, 'books', '*.json'))):
+    b = json.load(open(f)); BOOKS[b['id']] = b
+    hdr = re.compile(b['header_regex'], re.M) if b.get('header_regex') else None
+    for p in b['pages']:
+        t = hdr.sub('', p['text']).strip() if hdr else p['text']
+        buf = ''
+        for para in [x for x in t.split('\n') if x.strip()]:
+            buf += para + ' '
+            if len(buf) > 500: CHUNKS.append((b['id'], p['page'], buf.strip())); buf = ''
+        if buf.strip(): CHUNKS.append((b['id'], p['page'], buf.strip()))
+TOKS = [re.findall(r'\w+', norm(c[2])) for c in CHUNKS]
+TFS = [collections.Counter(t) for t in TOKS]
+DF = collections.Counter(w for t in TOKS for w in set(t)); N = max(len(CHUNKS), 1)
+AVG = sum(map(len, TOKS)) / N if TOKS else 1
+
+def search(q, k=6, book=None):
+    qs = [w for w in re.findall(r'\w+', norm(q)) if w not in STOP] or re.findall(r'\w+', norm(q))
+    sc = []
+    for i, tf in enumerate(TFS):
+        if book and CHUNKS[i][0] != book: continue
+        s = 0.0
+        for w in qs:
+            if w in tf:
+                s += math.log(1 + (N - DF[w] + .5) / (DF[w] + .5)) * tf[w] * 2.2 / (tf[w] + 1.2 * (.25 + .75 * len(TOKS[i]) / AVG))
+        if s > 0: sc.append((s, i))
+    sc.sort(reverse=True)
+    return [{'book': CHUNKS[i][0], 'title': BOOKS[CHUNKS[i][0]]['title'], 'page': CHUNKS[i][1], 'score': round(s, 2), 'text': CHUNKS[i][2]} for s, i in sc[:k]]
+
+db = sqlite3.connect(os.path.join(BASE, 'state.db'), check_same_thread=False)
+db.execute('create table if not exists usage(day text, device text, n int, primary key(day,device))')
+db.execute('create table if not exists cache(h text primary key, answer text, sources text, ts int)')
+db.commit()
+
+def bump(device):
+    day = time.strftime('%Y-%m-%d', time.gmtime())
+    tot = db.execute('select coalesce(sum(n),0) from usage where day=?', (day,)).fetchone()[0]
+    mine = db.execute('select coalesce(n,0) from usage where day=? and device=?', (day, device)).fetchone()
+    mine = mine[0] if mine else 0
+    if tot >= GLOBAL_DAILY: raise HTTPException(429, 'سقف روزانه سرویس پر شده؛ فردا دوباره امتحان کنید.')
+    if mine >= USER_DAILY: raise HTTPException(429, f'سهمیه امروز شما ({USER_DAILY} پرسش) تمام شده.')
+    db.execute('insert into usage values(?,?,1) on conflict(day,device) do update set n=n+1', (day, device)); db.commit()
+    return USER_DAILY - mine - 1
+
+SYSTEM = ('تو پاسخ‌گوی پرسش‌ها بر اساس کتاب‌های دکتر علاء سالم هستی. فقط و فقط از متن‌های داده‌شده پاسخ بده و نظر نویسنده را دقیق و امانت‌دارانه منتقل کن. '
+          'بعد از هر ادعا منبع را به شکل (نام کتاب، ص X) بیاور. اگر پاسخ در متن‌ها نبود صریح بگو در کتاب‌ها پیدا نشد و از خودت چیزی نساز. پاسخ فارسی، روان و مختصر باشد.')
+
+def gemini(prompt):
+    if not KEY: raise HTTPException(503, 'کلید هوش مصنوعی روی سرور تنظیم نشده.')
+    body = {'systemInstruction': {'parts': [{'text': SYSTEM}]}, 'contents': [{'role': 'user', 'parts': [{'text': prompt}]}],
+            'generationConfig': {'temperature': 0.2, 'maxOutputTokens': 900}}
+    req = urllib.request.Request(f'https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent',
+                                 data=json.dumps(body).encode(), headers={'Content-Type': 'application/json', 'x-goog-api-key': KEY})
+    try:
+        r = json.load(urllib.request.urlopen(req, timeout=60))
+        return r['candidates'][0]['content']['parts'][0]['text']
+    except Exception as e:
+        raise HTTPException(502, 'هوش مصنوعی فعلاً در دسترس نیست؛ نتایج جستجو را ببینید.')
+
+app = FastAPI(title='Ketab AI')
+
+@app.get('/health')
+def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': MODEL, 'key': bool(KEY)}
+
+@app.get('/books')
+def books(): return [{'id': b['id'], 'title': b['title'], 'author': b.get('author', ''), 'pages': len(b['pages'])} for b in BOOKS.values()]
+
+@app.get('/books/{bid}/pages')
+def pages(bid: str, start: int = 1, count: int = Query(10, le=50)):
+    b = BOOKS.get(bid) or (_ for _ in ()).throw(HTTPException(404, 'not found'))
+    return [p for p in b['pages'] if start <= p['page'] < start + count]
+
+@app.get('/search')
+def do_search(q: str, k: int = Query(10, le=30), book: str | None = None): return search(q, k, book)
+
+class Ask(BaseModel):
+    question: str
+    book: str | None = None
+
+@app.post('/ask')
+def ask(a: Ask, x_device_id: str = Header('anon')):
+    q = a.question.strip()[:500]
+    if not q: raise HTTPException(400, 'empty')
+    h = hashlib.sha256(f'{norm(q)}|{a.book}'.encode()).hexdigest()
+    row = db.execute('select answer, sources from cache where h=?', (h,)).fetchone()
+    if row: return {'answer': row[0], 'sources': json.loads(row[1]), 'cached': True}
+    left = bump(x_device_id)
+    hits = search(q, 6, a.book)
+    if not hits: return {'answer': 'در کتاب‌ها مطلبی درباره این پرسش پیدا نشد.', 'sources': [], 'remaining': left}
+    ctx = '\n\n'.join(f"[{x['title']}، صفحه {x['page']}]\n{x['text']}" for x in hits)
+    ans = gemini(f'متن‌های کتاب:\n{ctx}\n\nپرسش: {q}')
+    src = [{'book': x['book'], 'title': x['title'], 'page': x['page']} for x in hits]
+    db.execute('insert or replace into cache values(?,?,?,?)', (h, ans, json.dumps(src, ensure_ascii=False), int(time.time()))); db.commit()
+    return {'answer': ans, 'sources': src, 'remaining': left}
