@@ -5,8 +5,8 @@ from pydantic import BaseModel
 BASE = os.path.dirname(os.path.abspath(__file__))
 MODEL = os.environ.get('GEMINI_MODEL', 'gemini-3.1-flash-lite')
 KEY = os.environ.get('GEMINI_API_KEY', '')
-USER_DAILY = int(os.environ.get('USER_DAILY_LIMIT', '20'))
-GLOBAL_DAILY = int(os.environ.get('GLOBAL_DAILY_LIMIT', '1000'))
+USER_DAILY = int(os.environ.get('USER_DAILY_LIMIT', '0'))  # 0 = بدون محدودیت
+GLOBAL_DAILY = int(os.environ.get('GLOBAL_DAILY_LIMIT', '0'))  # 0 = بدون محدودیت
 
 def norm(s):
     s = s.replace('\u200c', '').replace('ي', 'ی').replace('ك', 'ک').replace('ة', 'ه')
@@ -29,10 +29,11 @@ for f in sorted(glob.glob(os.path.join(BASE, 'books', '*.json'))):
             buf += para + ' '
             if len(buf) > 450: CHUNKS.append((b['id'], p['page'], buf.strip())); buf = ''
         if buf.strip(): CHUNKS.append((b['id'], p['page'], buf.strip()))
-TOKS = [re.findall(r'\w+', norm(c[2])) for c in CHUNKS]
-TFS = [collections.Counter(t) for t in TOKS]
-DF = collections.Counter(w for t in TOKS for w in set(t)); N = max(len(CHUNKS), 1)
-AVG = sum(map(len, TOKS)) / N if TOKS else 1
+TFS, LENS, DF = [], [], collections.Counter()
+for c in CHUNKS:
+    t = re.findall(r'\w+', norm(c[2])); tf = collections.Counter(t)
+    TFS.append(tf); LENS.append(len(t)); DF.update(tf.keys())
+N = max(len(CHUNKS), 1); AVG = sum(LENS) / N if LENS else 1
 
 def search(q, k=6, book=None):
     qs = [w for w in re.findall(r'\w+', norm(q)) if w not in STOP] or re.findall(r'\w+', norm(q))
@@ -42,7 +43,7 @@ def search(q, k=6, book=None):
         s = 0.0
         for w in qs:
             if w in tf:
-                s += math.log(1 + (N - DF[w] + .5) / (DF[w] + .5)) * tf[w] * 2.2 / (tf[w] + 1.2 * (.25 + .75 * len(TOKS[i]) / AVG))
+                s += math.log(1 + (N - DF[w] + .5) / (DF[w] + .5)) * tf[w] * 2.2 / (tf[w] + 1.2 * (.25 + .75 * LENS[i] / AVG))
         if s > 0: sc.append((s, i))
     sc.sort(reverse=True)
     return [{'book': CHUNKS[i][0], 'title': BOOKS[CHUNKS[i][0]]['title'], 'page': CHUNKS[i][1], 'score': round(s, 2), 'text': CHUNKS[i][2]} for s, i in sc[:k]]
@@ -57,13 +58,13 @@ def bump(device):
     tot = db.execute('select coalesce(sum(n),0) from usage where day=?', (day,)).fetchone()[0]
     mine = db.execute('select coalesce(n,0) from usage where day=? and device=?', (day, device)).fetchone()
     mine = mine[0] if mine else 0
-    if tot >= GLOBAL_DAILY: raise HTTPException(429, 'سقف روزانه سرویس پر شده؛ فردا دوباره امتحان کنید.')
-    if mine >= USER_DAILY: raise HTTPException(429, f'سهمیه امروز شما ({USER_DAILY} پرسش) تمام شده.')
+    if GLOBAL_DAILY and tot >= GLOBAL_DAILY: raise HTTPException(429, 'سقف روزانه سرویس پر شده؛ فردا دوباره امتحان کنید.')
+    if USER_DAILY and mine >= USER_DAILY: raise HTTPException(429, f'سهمیه امروز شما ({USER_DAILY} پرسش) تمام شده.')
     db.execute('insert into usage values(?,?,1) on conflict(day,device) do update set n=n+1', (day, device)); db.commit()
-    return USER_DAILY - mine - 1
+    return (USER_DAILY - mine - 1) if USER_DAILY else None
 
 SYSTEM = (
-    'تو پژوهشگری دقیق در کتاب‌های دکتر علاء سالم هستی. فقط از متن‌های داده‌شده استفاده کن و از دانسته‌های بیرونی چیزی اضافه نکن.\n'
+    'تو پژوهشگری دقیق در کتاب‌های امام احمدالحسن ع و انصار ایشان (از جمله دکتر علاء سالم) هستی. فقط از متن‌های داده‌شده استفاده کن و از دانسته‌های بیرونی چیزی اضافه نکن.\n'
     '۱) اگر متن صریحاً به پرسش پاسخ داده، همان را دقیق و امانت‌دارانه بگو.\n'
     '۲) اگر پاسخ صریح نیست ولی قواعد، تعریف‌ها یا شرایط لازم در متن‌ها هست، استدلال کن: مقدمات را از متن بیاور و قدم‌به‌قدم به نتیجه برس، '
     'و نتیجه را با عبارت «طبق این متن‌ها نتیجه می‌شود که…» از نقل مستقیم جدا کن. مثلاً برای «بچه ۱۴ ساله باید نماز بخواند؟» نشانه‌ها و سن بلوغ و وجوب تکلیف را از متن پیدا کن و نتیجه بگیر.\n'
@@ -116,7 +117,7 @@ app = FastAPI(title='Ketab AI')
 def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': MODEL, 'key': bool(KEY)}
 
 @app.get('/books')
-def books(): return [{'id': b['id'], 'title': b['title'], 'author': b.get('author', ''), 'pages': len(b['pages']), 'version': b['_v']} for b in BOOKS.values()]
+def books(): return [{'id': b['id'], 'title': b['title'], 'author': b.get('author', ''), 'source': b.get('source', ''), 'pages': len(b['pages']), 'version': b['_v']} for b in BOOKS.values()]
 
 @app.get('/books/{bid}/pages')
 def pages(bid: str, start: int = 1, count: int = Query(10, le=50)):
@@ -139,9 +140,9 @@ def ask(a: Ask, x_device_id: str = Header('anon')):
     if row: return {'answer': row[0], 'sources': json.loads(row[1]), 'cached': True}
     left = bump(x_device_id)
     hits = retrieve(q, a.book)
-    if not hits: return {'answer': 'در کتاب‌ها مطلبی درباره این پرسش پیدا نشد.', 'sources': [], 'remaining': left}
+    if not hits: return {'answer': 'در کتاب‌ها مطلبی درباره این پرسش پیدا نشد.', 'sources': []}
     ctx = '\n\n'.join(f"[{x['title']}، صفحه {x['page']}]\n{x['text']}" for x in hits)
     ans = gemini(f'متن‌های کتاب:\n{ctx}\n\nپرسش: {q}')
     src = [{'book': x['book'], 'title': x['title'], 'page': x['page']} for x in hits]
     db.execute('insert or replace into cache values(?,?,?,?)', (h, ans, json.dumps(src, ensure_ascii=False), int(time.time()))); db.commit()
-    return {'answer': ans, 'sources': src, 'remaining': left}
+    return {'answer': ans, 'sources': src}

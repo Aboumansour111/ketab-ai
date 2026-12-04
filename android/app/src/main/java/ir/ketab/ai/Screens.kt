@@ -61,7 +61,7 @@ fun AskScreen(vm: AppVM, open: (ReaderTarget) -> Unit) {
     val send = { vm.ask(input); input = "" }
 
     Column(Modifier.fillMaxSize().imePadding()) {
-        Header("کتاب‌یار", vm.remaining?.let { "${it.fa()} پرسش دیگر برای امروز" } ?: "پاسخ از متن کتاب‌ها، با شماره صفحه") {
+        Header("کتاب‌یار", "پاسخ از متن کتاب‌ها، با شماره صفحه") {
             if (vm.messages.isNotEmpty()) IconButton(onClick = vm::clearChat) { Icon(Icons.Rounded.AddComment, "گفتگوی تازه", tint = Gold) }
         }
         ScopePicker(vm)
@@ -110,7 +110,7 @@ private fun Welcome(onPick: (String) -> Unit) {
         }
         Spacer(Modifier.height(20.dp))
         Text("از کتاب‌ها بپرس", style = MaterialTheme.typography.headlineMedium, color = Color.White)
-        Text("هر پاسخ فقط از متن کتاب‌های دکتر علاء سالم ساخته می‌شود و صفحه‌اش را نشانت می‌دهد.",
+        Text("هر پاسخ از متن کتاب‌های امام احمدالحسن ع و انصار ایشان ساخته می‌شود؛ با استدلال و شماره صفحه.",
             style = MaterialTheme.typography.bodyMedium, color = Muted, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
         Spacer(Modifier.height(28.dp))
         suggestions.forEach { s ->
@@ -168,38 +168,56 @@ private fun Thinking() {
 }
 
 /* ───────────── کتابخانه ───────────── */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(vm: AppVM, open: (ReaderTarget) -> Unit) {
     val tick = vm.offlineTick
+    var filter by rememberSaveable { mutableStateOf("") }
+    val shown = vm.books.filter { filter.isBlank() || it.title.contains(filter.trim()) }
+    val groups = shown.groupBy { it.author.ifBlank { "سایر" } }.toSortedMap(compareBy<String> { if (it.contains("احمدالحسن")) 0 else 1 }.thenBy { it })
     Column(Modifier.fillMaxSize()) {
         Header("کتابخانه", "${vm.books.size.fa()} کتاب · ${vm.books.sumOf { it.pages }.fa()} صفحه") {
             IconButton(onClick = { vm.refreshBooks() }) { Icon(Icons.Rounded.Refresh, "بروزرسانی", tint = Gold) }
         }
+        Row(Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp).glass(24).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Search, null, tint = Muted)
+            TextField(filter, { filter = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text("جستجوی نام کتاب", color = Muted) },
+                colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = Gold))
+        }
         vm.booksError?.let { Text(it, color = Color(0xFFFF8A80), modifier = Modifier.padding(20.dp)) }
         LazyColumn(contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(vm.books, key = { it.id }) { b ->
-                val offline = remember(tick, b.id) { vm.store.isOffline(b.id) }
-                val prog = vm.downloads[b.id]
-                val last = remember(b.id) { vm.store.lastPage(b.id) }
-                Row(Modifier.fillMaxWidth().glass(22).clickable { open(ReaderTarget(b.id, vm.store.lastPage(b.id))) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(64.dp, 88.dp).clip(RoundedCornerShape(10.dp)).background(coverBrush(b.id)).border(1.dp, Color(0x33E8B45A), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-                        Text(b.title.substringBefore('،').take(14), color = GoldLight, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.Center, modifier = Modifier.padding(4.dp))
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(b.title, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(b.author, color = Muted, style = MaterialTheme.typography.bodySmall)
-                        Spacer(Modifier.height(6.dp))
-                        Text(if (last > 1) "ادامه از صفحه ${last.fa()} از ${b.pages.fa()}" else "${b.pages.fa()} صفحه", color = GoldLight, style = MaterialTheme.typography.labelMedium)
-                        if (prog != null) LinearProgressIndicator({ prog }, Modifier.fillMaxWidth().padding(top = 8.dp).clip(CircleShape), color = Gold, trackColor = Color(0x22FFFFFF))
-                    }
-                    when {
-                        prog != null -> Text("${(prog * 100).toInt().fa()}٪", color = Gold, style = MaterialTheme.typography.labelMedium)
-                        offline -> IconButton(onClick = { vm.removeOffline(b) }) { Icon(Icons.Rounded.DownloadDone, "حذف نسخه آفلاین", tint = Color(0xFF7BE0A0)) }
-                        else -> IconButton(onClick = { vm.download(b) }) { Icon(Icons.Rounded.CloudDownload, "دانلود آفلاین", tint = Muted) }
-                    }
+            groups.forEach { (author, list) ->
+                stickyHeader(key = "h_$author") {
+                    Text("$author · ${list.size.fa()} کتاب", color = Gold, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.fillMaxWidth().background(Color(0xF00E1430)).padding(4.dp, 8.dp))
                 }
+                items(list, key = { it.id }) { b -> BookRow(vm, b, tick, open) }
             }
+        }
+    }
+}
+
+@Composable
+private fun BookRow(vm: AppVM, b: Book, tick: Int, open: (ReaderTarget) -> Unit) {
+    val offline = remember(tick, b.id) { vm.store.isOffline(b.id) }
+    val prog = vm.downloads[b.id]
+    val last = remember(b.id, tick) { vm.store.lastPage(b.id) }
+    Row(Modifier.fillMaxWidth().glass(22).clickable { open(ReaderTarget(b.id, vm.store.lastPage(b.id))) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(64.dp, 88.dp).clip(RoundedCornerShape(10.dp)).background(coverBrush(b.id)).border(1.dp, Color(0x33E8B45A), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+            Text(b.title.substringBefore('،').substringBefore(" - ").take(22), color = GoldLight, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.Center, modifier = Modifier.padding(4.dp))
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(b.title, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(6.dp))
+            Text(if (last > 1) "ادامه از صفحه ${last.fa()} از ${b.pages.fa()}" else "${b.pages.fa()} صفحه", color = GoldLight, style = MaterialTheme.typography.labelMedium)
+            if (prog != null) LinearProgressIndicator({ prog }, Modifier.fillMaxWidth().padding(top = 8.dp).clip(CircleShape), color = Gold, trackColor = Color(0x22FFFFFF))
+        }
+        when {
+            prog != null -> Text("${(prog * 100).toInt().fa()}٪", color = Gold, style = MaterialTheme.typography.labelMedium)
+            offline -> IconButton(onClick = { vm.removeOffline(b) }) { Icon(Icons.Rounded.DownloadDone, "حذف نسخه آفلاین", tint = Color(0xFF7BE0A0)) }
+            else -> IconButton(onClick = { vm.download(b) }) { Icon(Icons.Rounded.CloudDownload, "دانلود آفلاین", tint = Muted) }
         }
     }
 }
