@@ -45,4 +45,4 @@ jobs:
           setenv() { [ -z "$2" ] && return 0; [[ "$2" =~ ^[0-9]+$ ]] || { echo "bad $1"; exit 1; }; ssh -o BatchMode=yes $H "touch /opt/ketab/.env; grep -q '^$1=' /opt/ketab/.env && sed -i 's/^$1=.*/$1=$2/' /opt/ketab/.env || echo '$1=$2' >> /opt/ketab/.env"; }
           setenv USER_DAILY_LIMIT "${{ inputs.user_limit }}"
           setenv GLOBAL_DAILY_LIMIT "${{ inputs.global_limit }}"
-          ssh -o BatchMode=yes $H 'cd /opt/ketab && [ -d venv ] || python3 -m venv venv; venv/bin/pip -q install -r requirements.txt; systemctl daemon-reload; systemctl restart ketab; sleep 4; curl -fs localhost:8000/health; echo; curl -fs -H "X-Device-Id: ci-check" localhost:8000/quota'
+          ssh -o BatchMode=yes $H 'cd /opt/ketab && [ -d venv ] || python3 -m venv venv; venv/bin/pip -q install -r requirements.txt; systemctl daemon-reload; systemctl restart ketab; for i in $(seq 1 30); do curl -fs localhost:8000/health && break; sleep 3; done; echo; curl -fs -H "X-Device-Id: ci-check" localhost:8000/quota'
