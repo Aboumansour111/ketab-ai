@@ -1,0 +1,127 @@
+import os, sys, importlib, tempfile
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+BOOKS = [
+    {'id': 'b1', 'title': 'کتاب نماز', 'author': 'نویسنده', '_v': 1, 'pages': [
+        {'page': 1, 'text': 'نماز ستون دین است و بر هر بالغی واجب است.'},
+        {'page': 2, 'text': 'نشانه‌های بلوغ پسر در کتاب آمده است.'},
+    ]},
+    {'id': 'b2', 'title': 'کتاب زکات', 'author': 'نویسنده', '_v': 2, 'pages': [
+        {'page': 1, 'text': 'زكات بر گندم و جو و خرما و کشمش تعلق می‌گیرد.'},
+    ]},
+]
+
+
+@pytest.fixture()
+def m(monkeypatch):
+    monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
+    monkeypatch.delenv('GEMINI_API_KEY', raising=False)
+    import app
+    app = importlib.reload(app)
+    app.build_index(BOOKS)
+    calls = []
+    def fake_gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
+        calls.append(prompt)
+        return '[]' if json_mode else 'پاسخ آزمایشی (کتاب نماز، ص ۱)'
+    monkeypatch.setattr(app, 'gen', fake_gen)
+    app._calls = calls
+    return app
+
+
+@pytest.fixture()
+def client(m):
+    from fastapi.testclient import TestClient
+    return TestClient(m.app)
+
+
+def test_norm_unifies_arabic_letters(m):
+    assert m.norm('زكات') == m.norm('زکات')
+    assert m.norm('فاطمة') == m.norm('فاطمه')
+    assert m.norm('علي') == m.norm('علی')
+
+def test_norm_strips_zwnj_and_diacritics(m):
+    assert m.norm('می‌گوید') == 'میگوید'
+    assert m.norm('سَلام') == m.norm('سلام')
+
+def test_index_built(m):
+    assert len(m.BOOKS) == 2
+    assert len(m.CHUNKS) == 3
+
+def test_search_finds_relevant_page(m):
+    hits = m.search('زکات گندم')
+    assert hits and hits[0]['book'] == 'b2'
+
+def test_search_book_filter(m):
+    assert all(h['book'] == 'b1' for h in m.search('نماز', book='b1'))
+
+def test_search_no_match(m):
+    assert m.search('هواپیما') == []
+
+def test_chunking_long_page(m):
+    long = {'id': 'x', 'title': 't', 'pages': [{'page': 1, 'text': '\n'.join(['جمله نسبتا طولانی برای آزمایش.'] * 60)}]}
+    chunks = m.chunk_book(long)
+    assert len(chunks) > 1 and all(c[1] == 1 for c in chunks)
+
+def test_health(client):
+    r = client.get('/health').json()
+    assert r['ok'] and r['books'] == 2
+
+def test_books_list(client):
+    r = client.get('/books').json()
+    assert {b['id'] for b in r} == {'b1', 'b2'}
+    assert all('version' in b for b in r)
+
+def test_pages(client):
+    r = client.get('/books/b1/pages?start=1&count=1').json()
+    assert len(r) == 1 and r[0]['page'] == 1
+
+def test_pages_404(client):
+    assert client.get('/books/nope/pages').status_code == 404
+
+def test_quota_off_by_default(client, m):
+    m.USER_DAILY = 0
+    r = client.get('/quota', headers={'X-Device-Id': 'd1'}).json()
+    assert r == {'limit': None, 'remaining': None}
+
+def test_quota_read_does_not_consume(client, m):
+    m.USER_DAILY = 3
+    for _ in range(5):
+        assert client.get('/quota', headers={'X-Device-Id': 'd1'}).json()['remaining'] == 3
+
+def test_ask_consumes_quota(client, m):
+    m.USER_DAILY = 3
+    r = client.post('/ask', json={'question': 'نماز واجب است؟'}, headers={'X-Device-Id': 'd2'}).json()
+    assert r['remaining'] == 2
+    assert client.get('/quota', headers={'X-Device-Id': 'd2'}).json()['remaining'] == 2
+
+def test_cached_answer_free_and_reports_remaining(client, m):
+    m.USER_DAILY = 3
+    h = {'X-Device-Id': 'd3'}
+    client.post('/ask', json={'question': 'زکات گندم'}, headers=h)
+    r = client.post('/ask', json={'question': 'زکات گندم'}, headers=h).json()
+    assert r['cached'] is True and r['remaining'] == 2
+
+def test_quota_exhausted_429(client, m):
+    m.USER_DAILY = 1
+    h = {'X-Device-Id': 'd4'}
+    assert client.post('/ask', json={'question': 'نماز'}, headers=h).status_code == 200
+    r = client.post('/ask', json={'question': 'بلوغ'}, headers=h)
+    assert r.status_code == 429 and 'سهمیه' in r.json()['detail']
+    assert client.get('/quota', headers=h).json()['remaining'] == 0
+
+def test_global_limit(client, m):
+    m.USER_DAILY = 0; m.GLOBAL_DAILY = 1
+    assert client.post('/ask', json={'question': 'نماز'}, headers={'X-Device-Id': 'a'}).status_code == 200
+    assert client.post('/ask', json={'question': 'بلوغ'}, headers={'X-Device-Id': 'b'}).status_code == 429
+
+def test_ask_empty_400(client):
+    assert client.post('/ask', json={'question': '   '}).status_code == 400
+
+def test_ask_sources_and_context(client, m):
+    m.USER_DAILY = 0; m.GLOBAL_DAILY = 0
+    r = client.post('/ask', json={'question': 'زکات گندم'}).json()
+    assert r['remaining'] is None
+    assert any(s['book'] == 'b2' for s in r['sources'])
+    assert 'کتاب زکات' in m._calls[-1]

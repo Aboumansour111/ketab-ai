@@ -18,7 +18,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -37,13 +41,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 
 private val faDigits = "۰۱۲۳۴۵۶۷۸۹"
 fun Int.fa() = toString().map { if (it.isDigit()) faDigits[it - '0'] else it }.joinToString("")
+fun String.faDigits() = map { if (it in '0'..'9') faDigits[it - '0'] else it }.joinToString("")
+
+/** ساعت پیام به شکل ۰۹:۰۵ */
+fun clock(ts: Long): String {
+    val c = java.util.Calendar.getInstance().apply { timeInMillis = ts }
+    return String.format(java.util.Locale.US, "%02d:%02d", c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE)).faDigits()
+}
 
 @Composable
 fun Header(title: String, subtitle: String? = null, action: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(20.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(20.dp, 14.dp, 12.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        StarBadge(30.dp) { Icon(Icons.Rounded.AutoStories, null, tint = Ink, modifier = Modifier.size(15.dp)) }
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineSmall, color = Color.White)
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Muted) }
+            Text(title, style = MaterialTheme.typography.headlineSmall, color = TextHi)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         action()
     }
@@ -64,22 +77,27 @@ fun AskScreen(vm: AppVM, open: (ReaderTarget) -> Unit) {
         Header("کتاب‌یار", "پاسخ از متن کتاب‌ها، با شماره صفحه") {
             if (vm.messages.isNotEmpty()) IconButton(onClick = vm::clearChat) { Icon(Icons.Rounded.AddComment, "گفتگوی تازه", tint = Gold) }
         }
-        ScopePicker(vm)
+        LaunchedEffect(Unit) { vm.refreshQuota() }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            ScopePicker(vm)
+            Spacer(Modifier.width(8.dp))
+            quotaLabel(vm.remaining)?.let { QuotaPill(it, vm.remaining == 0) }
+        }
         Box(Modifier.weight(1f)) {
             if (vm.messages.isEmpty()) Welcome { input = it; vm.ask(it); input = "" }
             else LazyColumn(state = list, contentPadding = PaddingValues(16.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(vm.messages) { m -> Bubble(m, vm, open) }
+                items(vm.messages) { m -> Bubble(m, open) }
                 item { if (vm.thinking) Thinking() else Spacer(Modifier.height(4.dp)) }
             }
         }
-        Row(Modifier.padding(12.dp, 8.dp).glass(28).padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(12.dp, 8.dp).goldOutline(28).padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             TextField(input, { input = it }, Modifier.weight(1f), placeholder = { Text("سؤالت را بپرس…", color = Muted) },
                 maxLines = 4, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { send() }),
                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, cursorColor = Gold))
             val enabled = input.isNotBlank() && !vm.thinking
             Box(Modifier.size(46.dp).clip(CircleShape).background(if (enabled) GoldBrush else androidx.compose.ui.graphics.SolidColor(Color(0x22FFFFFF)))
-                .clickable(enabled) { send() }, contentAlignment = Alignment.Center) {
+                .clickable(enabled, onClickLabel = "ارسال پرسش") { send() }, contentAlignment = Alignment.Center) {
                 Icon(Icons.AutoMirrored.Rounded.Send, "ارسال", tint = if (enabled) Ink else Muted)
             }
         }
@@ -89,10 +107,11 @@ fun AskScreen(vm: AppVM, open: (ReaderTarget) -> Unit) {
 @Composable
 private fun ScopePicker(vm: AppVM) {
     var open by remember { mutableStateOf(false) }
-    Box(Modifier.padding(horizontal = 16.dp)) {
-        AssistChip(onClick = { open = true }, label = { Text(vm.scope?.let { vm.title(it) } ?: "همه کتاب‌ها", maxLines = 1) },
-            leadingIcon = { Icon(Icons.Rounded.FilterList, null, Modifier.size(18.dp), tint = Gold) },
-            colors = AssistChipDefaults.assistChipColors(containerColor = Glass, labelColor = Color.White), border = BorderStroke(1.dp, Color(0x22FFFFFF)))
+    Box {
+        AssistChip(onClick = { open = true }, label = { Text(vm.scope?.let { vm.title(it) } ?: "همه کتاب‌ها", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp)) },
+            leadingIcon = { Icon(Icons.Rounded.FilterList, "محدودهٔ پرسش", Modifier.size(18.dp), tint = Gold) },
+            shape = RoundedCornerShape(14.dp),
+            colors = AssistChipDefaults.assistChipColors(containerColor = Card, labelColor = TextHi), border = BorderStroke(1.dp, GoldLine))
         DropdownMenu(open, { open = false }) {
             DropdownMenuItem({ Text("همه کتاب‌ها") }, { vm.scope = null; open = false })
             vm.books.forEach { b -> DropdownMenuItem({ Text(b.title) }, { vm.scope = b.id; open = false }) }
@@ -101,38 +120,68 @@ private fun ScopePicker(vm: AppVM) {
 }
 
 @Composable
-private fun Welcome(onPick: (String) -> Unit) {
-    val glow by rememberInfiniteTransition(label = "g").animateFloat(0.6f, 1f, infiniteRepeatable(tween(1800), RepeatMode.Reverse), label = "a")
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(28.dp))
-        Box(Modifier.size(96.dp).scale(glow).clip(CircleShape).background(GoldBrush), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.AutoStories, null, tint = Ink, modifier = Modifier.size(48.dp))
-        }
-        Spacer(Modifier.height(20.dp))
-        Text("از کتاب‌ها بپرس", style = MaterialTheme.typography.headlineMedium, color = Color.White)
-        Text("هر پاسخ از متن کتاب‌های امام احمدالحسن ع و انصار ایشان ساخته می‌شود؛ با استدلال و شماره صفحه.",
-            style = MaterialTheme.typography.bodyMedium, color = Muted, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
-        Spacer(Modifier.height(28.dp))
-        suggestions.forEach { s ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp).glass(18).clickable { onPick(s) }.padding(16.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Bolt, null, tint = Gold, modifier = Modifier.size(20.dp)); Spacer(Modifier.width(10.dp))
-                Text(s, color = Color.White, style = MaterialTheme.typography.bodyMedium)
-            }
-        }
+internal fun QuotaPill(text: String, empty: Boolean) {
+    Row(Modifier.clip(RoundedCornerShape(14.dp)).background(if (empty) Danger.copy(alpha = 0.12f) else Gold.copy(alpha = 0.10f))
+        .border(1.dp, if (empty) Danger.copy(alpha = 0.4f) else GoldLine, RoundedCornerShape(14.dp)).padding(10.dp, 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.Bolt, null, tint = if (empty) Danger else Gold, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(text, color = if (empty) Danger else GoldLight, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-private fun Bubble(m: Msg, vm: AppVM, open: (ReaderTarget) -> Unit) {
+internal fun Welcome(onPick: (String) -> Unit) {
+    val t = rememberInfiniteTransition(label = "g")
+    val glow by t.animateFloat(0.35f, 0.8f, infiniteRepeatable(tween(2200), RepeatMode.Reverse), label = "a")
+    val spin by t.animateFloat(0f, 360f, infiniteRepeatable(tween(60000, easing = LinearEasing)), label = "s")
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp, 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(20.dp))
+        Box(Modifier.size(170.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(170.dp).clip(CircleShape).background(Brush.radialGradient(listOf(Gold.copy(alpha = glow * 0.35f), Color.Transparent))))
+            androidx.compose.foundation.Canvas(Modifier.size(150.dp).rotate(spin)) {
+                drawPath(starPath(center, size.minDimension / 2, 0.80f), GoldLine, style = androidx.compose.ui.graphics.drawscope.Stroke(1.2.dp.toPx()))
+                drawCircle(GoldLine, size.minDimension / 2 * 0.70f, style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+            }
+            StarBadge(96.dp) { Icon(Icons.Rounded.AutoStories, null, tint = Ink, modifier = Modifier.size(40.dp)) }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("از کتاب‌ها بپرس", style = MaterialTheme.typography.headlineMedium, color = TextHi)
+        Text("هر پاسخ از متن کتاب‌های امام احمدالحسن ع و انصار ایشان ساخته می‌شود؛ با استدلال و شماره صفحه.",
+            style = MaterialTheme.typography.bodyMedium, color = Muted, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+        Ornament(Modifier.fillMaxWidth(0.6f).padding(vertical = 22.dp))
+        Text("پرسش‌های پیشنهادی", color = Gold, style = MaterialTheme.typography.labelLarge, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp))
+        suggestions.forEach { s ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp).glass(18).clickable(onClickLabel = "پرسیدن") { onPick(s) }.padding(14.dp, 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(30.dp).clip(RoundedCornerShape(10.dp)).background(Gold.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.AutoAwesome, null, tint = Gold, modifier = Modifier.size(16.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(s, color = TextHi, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Icon(Icons.Rounded.ChevronLeft, null, tint = Muted, modifier = Modifier.size(20.dp))
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+internal fun Bubble(m: Msg, open: (ReaderTarget) -> Unit) {
     val clip = LocalClipboardManager.current
     if (m.user) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-        Text(m.text, Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).background(GoldBrush).padding(16.dp, 12.dp),
-            color = Ink, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
-    } else Column(Modifier.fillMaxWidth().glass(22).padding(16.dp)) {
+        Column(Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).background(GoldBrush).padding(16.dp, 12.dp)) {
+            Text(m.text, color = Ink, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
+            if (m.ts > 0) Text(clock(m.ts), color = Ink.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.End))
+        }
+    } else Column(Modifier.fillMaxWidth().goldOutline(22).drawBehind {
+            drawRect(if (m.error) Danger else Gold, topLeft = androidx.compose.ui.geometry.Offset(size.width - 3.dp.toPx(), 0f), size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height))
+        }.padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (m.error) Icons.Rounded.ErrorOutline else Icons.Rounded.AutoAwesome, null, tint = if (m.error) Color(0xFFFF8A80) else Gold, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(if (m.error) "مشکلی پیش آمد" else "پاسخ از کتاب‌ها", color = if (m.error) Color(0xFFFF8A80) else Gold, style = MaterialTheme.typography.labelLarge)
+            if (m.error) Icon(Icons.Rounded.ErrorOutline, null, tint = Danger, modifier = Modifier.size(20.dp))
+            else StarBadge(20.dp) { Icon(Icons.Rounded.AutoAwesome, null, tint = Ink, modifier = Modifier.size(10.dp)) }
+            Spacer(Modifier.width(8.dp))
+            Text(if (m.error) "مشکلی پیش آمد" else "پاسخ از کتاب‌ها", color = if (m.error) Danger else Gold, style = MaterialTheme.typography.labelLarge)
+            if (m.ts > 0) Text("  ·  ${clock(m.ts)}", color = Muted, style = MaterialTheme.typography.labelSmall)
             Spacer(Modifier.weight(1f))
             if (!m.error) IconButton(onClick = { clip.setText(AnnotatedString(m.text)) }, Modifier.size(32.dp)) { Icon(Icons.Rounded.ContentCopy, "کپی", tint = Muted, modifier = Modifier.size(18.dp)) }
         }
@@ -140,12 +189,13 @@ private fun Bubble(m: Msg, vm: AppVM, open: (ReaderTarget) -> Unit) {
         SelectionContainer { Text(md(m.text), color = Color(0xFFEDEFF7), style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 29.sp)) }
         if (m.sources.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
+            Ornament(Modifier.fillMaxWidth().padding(bottom = 8.dp), color = Muted)
             Text("منابع — برای باز کردن لمس کن", color = Muted, style = MaterialTheme.typography.labelMedium)
             Spacer(Modifier.height(6.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 m.sources.forEach { s ->
                     Row(Modifier.clip(RoundedCornerShape(14.dp)).background(Color(0x26E8B45A)).border(1.dp, Color(0x55E8B45A), RoundedCornerShape(14.dp))
-                        .clickable { open(ReaderTarget(s.book, s.page)) }.padding(12.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        .clickable(onClickLabel = "باز کردن ${s.title} صفحه ${s.page}") { open(ReaderTarget(s.book, s.page)) }.padding(12.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Bookmark, null, tint = Gold, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp))
                         Text("${s.title} · ص ${s.page.fa()}", color = GoldLight, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
@@ -156,9 +206,9 @@ private fun Bubble(m: Msg, vm: AppVM, open: (ReaderTarget) -> Unit) {
 }
 
 @Composable
-private fun Thinking() {
+internal fun Thinking() {
     val t = rememberInfiniteTransition(label = "t")
-    Row(Modifier.glass(22).padding(18.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.goldOutline(22).padding(18.dp, 14.dp), verticalAlignment = Alignment.CenterVertically) {
         repeat(3) { i ->
             val a by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(600, delayMillis = i * 180), RepeatMode.Reverse), label = "d$i")
             Box(Modifier.padding(3.dp).size(9.dp).clip(CircleShape).background(Gold.copy(alpha = a)))
@@ -189,8 +239,12 @@ fun LibraryScreen(vm: AppVM, open: (ReaderTarget) -> Unit) {
         LazyColumn(contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             groups.forEach { (author, list) ->
                 stickyHeader(key = "h_$author") {
-                    Text("$author · ${list.size.fa()} کتاب", color = Gold, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        modifier = Modifier.fillMaxWidth().background(Color(0xF00E1430)).padding(4.dp, 8.dp))
+                    Row(Modifier.fillMaxWidth().background(Color(0xF20C1226)).padding(4.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.foundation.Canvas(Modifier.size(10.dp)) { drawPath(starPath(center, size.minDimension / 2), Gold) }
+                        Spacer(Modifier.width(8.dp))
+                        Text(author, color = Gold, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1f, false))
+                        Text("  ${list.size.fa()} کتاب", color = Muted, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 items(list, key = { it.id }) { b -> BookRow(vm, b, tick, open) }
             }
@@ -203,15 +257,14 @@ private fun BookRow(vm: AppVM, b: Book, tick: Int, open: (ReaderTarget) -> Unit)
     val offline = remember(tick, b.id) { vm.store.isOffline(b.id) }
     val prog = vm.downloads[b.id]
     val last = remember(b.id, tick) { vm.store.lastPage(b.id) }
-    Row(Modifier.fillMaxWidth().glass(22).clickable { open(ReaderTarget(b.id, vm.store.lastPage(b.id))) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(64.dp, 88.dp).clip(RoundedCornerShape(10.dp)).background(coverBrush(b.id)).border(1.dp, Color(0x33E8B45A), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-            Text(b.title.substringBefore('،').substringBefore(" - ").take(22), color = GoldLight, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.Center, modifier = Modifier.padding(4.dp))
-        }
+    Row(Modifier.fillMaxWidth().glass(22).clickable(onClickLabel = "خواندن ${b.title}") { open(ReaderTarget(b.id, vm.store.lastPage(b.id))) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        BookCover(b, Modifier.size(66.dp, 92.dp))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(b.title, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(b.title, color = TextHi, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(6.dp))
-            Text(if (last > 1) "ادامه از صفحه ${last.fa()} از ${b.pages.fa()}" else "${b.pages.fa()} صفحه", color = GoldLight, style = MaterialTheme.typography.labelMedium)
+            Text(if (last > 1) "ادامه از صفحه ${last.fa()} از ${b.pages.fa()}" else "${b.pages.fa()} صفحه", color = if (last > 1) GoldLight else Muted, style = MaterialTheme.typography.labelMedium)
+            if (last > 1 && prog == null) LinearProgressIndicator({ last / b.pages.coerceAtLeast(1).toFloat() }, Modifier.fillMaxWidth().padding(top = 8.dp).height(3.dp).clip(CircleShape), color = Gold, trackColor = Color(0x1FFFFFFF), drawStopIndicator = {})
             if (prog != null) LinearProgressIndicator({ prog }, Modifier.fillMaxWidth().padding(top = 8.dp).clip(CircleShape), color = Gold, trackColor = Color(0x22FFFFFF))
         }
         when {
@@ -219,6 +272,24 @@ private fun BookRow(vm: AppVM, b: Book, tick: Int, open: (ReaderTarget) -> Unit)
             offline -> IconButton(onClick = { vm.removeOffline(b) }) { Icon(Icons.Rounded.DownloadDone, "حذف نسخه آفلاین", tint = Color(0xFF7BE0A0)) }
             else -> IconButton(onClick = { vm.download(b) }) { Icon(Icons.Rounded.CloudDownload, "دانلود آفلاین", tint = Muted) }
         }
+    }
+}
+
+/** جلد کتاب: گرادیان عمیق، قاب طلایی دوخطه، ستارهٔ بالا و عنوان */
+@Composable
+fun BookCover(b: Book, modifier: Modifier = Modifier) {
+    val cols = coverColors(b.id)
+    Box(modifier.clip(RoundedCornerShape(4.dp, 10.dp, 10.dp, 4.dp)).background(Brush.linearGradient(cols)).drawBehind {
+        val pad = 5.dp.toPx(); val sw = 0.8.dp.toPx()
+        drawRect(Gold.copy(alpha = 0.55f), androidx.compose.ui.geometry.Offset(pad, pad), androidx.compose.ui.geometry.Size(size.width - 2 * pad, size.height - 2 * pad), style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+        val p2 = pad + 2.5.dp.toPx()
+        drawRect(Gold.copy(alpha = 0.25f), androidx.compose.ui.geometry.Offset(p2, p2), androidx.compose.ui.geometry.Size(size.width - 2 * p2, size.height - 2 * p2), style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+        drawPath(starPath(androidx.compose.ui.geometry.Offset(size.width / 2, size.height * 0.24f), size.width * 0.13f), GoldBrush)
+        drawRect(Color.Black.copy(alpha = 0.25f), androidx.compose.ui.geometry.Offset(size.width - 3.dp.toPx(), 0f), androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height))
+    }, contentAlignment = Alignment.Center) {
+        Text(b.title.substringBefore('،').substringBefore(" - ").take(24), color = GoldLight,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp, lineHeight = 13.sp), textAlign = TextAlign.Center,
+            maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 9.dp, end = 9.dp, top = 22.dp))
     }
 }
 
@@ -235,7 +306,7 @@ fun highlight(text: String, q: String): AnnotatedString {
 fun SearchScreen(vm: AppVM, open: (ReaderTarget) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Header("جستجو", "جستجوی کلمه در همه کتاب‌ها — رایگان و بدون سهمیه")
-        Row(Modifier.padding(16.dp, 4.dp).glass(26).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(16.dp, 4.dp).goldOutline(26).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Search, null, tint = Gold)
             TextField(vm.searchQuery, { vm.searchQuery = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text("مثلاً: عاشورا، تیمم، زکات", color = Muted) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { vm.search() }),
@@ -244,10 +315,21 @@ fun SearchScreen(vm: AppVM, open: (ReaderTarget) -> Unit) {
             if (vm.searching) CircularProgressIndicator(Modifier.padding(12.dp).size(22.dp), color = Gold, strokeWidth = 2.dp)
         }
         vm.searchError?.let { Text(it, color = Muted, modifier = Modifier.padding(20.dp)) }
+        if (vm.hits.isEmpty() && vm.searchError == null && !vm.searching) Column(Modifier.fillMaxWidth().padding(top = 64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            StarBadge(72.dp, Modifier.alpha(0.9f)) { Icon(Icons.Rounded.Search, null, tint = Ink, modifier = Modifier.size(30.dp)) }
+            Spacer(Modifier.height(16.dp))
+            Text("در ${vm.books.sumOf { it.pages }.fa()} صفحه جستجو کن", color = TextHi, style = MaterialTheme.typography.titleMedium)
+            Text("کلمه یا عبارت را بنویس؛ نتیجه‌ها با شماره صفحه می‌آیند.", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+        }
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(vm.hits) { h ->
-                Column(Modifier.fillMaxWidth().glass(18).clickable { open(ReaderTarget(h.book, h.page, vm.searchQuery)) }.padding(14.dp)) {
-                    Text("${h.title} · صفحه ${h.page.fa()}", color = Gold, style = MaterialTheme.typography.labelLarge)
+                Column(Modifier.fillMaxWidth().glass(18).clickable(onClickLabel = "باز کردن صفحه") { open(ReaderTarget(h.book, h.page, vm.searchQuery)) }.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Bookmark, null, tint = Gold, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+                        Text(h.title, color = Gold, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text("ص ${h.page.fa()}", color = GoldLight, style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Gold.copy(alpha = 0.12f)).padding(8.dp, 2.dp))
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(highlight(h.text, vm.searchQuery), color = Color(0xFFDDE1EE), style = MaterialTheme.typography.bodyMedium, maxLines = 5, overflow = TextOverflow.Ellipsis)
                 }
@@ -269,12 +351,12 @@ fun ReaderScreen(vm: AppVM, t: ReaderTarget, close: () -> Unit) {
     var marks by remember { mutableStateOf(vm.store.bookmarks(t.book)) }
     var showJump by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    val bg = if (sepia) Color(0xFFF4ECD8) else Color(0xFF0E1328)
+    val bg = if (sepia) Color(0xFFF5EDDA) else Color(0xFF0D1228)
     val fg = if (sepia) Color(0xFF3B2F20) else Color(0xFFE6E8F2)
     val cur = pager.currentPage + 1
     LaunchedEffect(cur) { vm.store.setLastPage(t.book, cur) }
 
-    Column(Modifier.fillMaxSize().background(bg)) {
+    Column(Modifier.fillMaxSize().background(bg).starPattern(alpha = if (sepia) 0.05f else 0.03f)) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) { Icon(Icons.Rounded.Close, "بستن", tint = fg) }
             Column(Modifier.weight(1f)) {

@@ -4,9 +4,28 @@ import android.app.Application
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 
-data class Msg(val user: Boolean, val text: String, val sources: List<Source> = emptyList(), val error: Boolean = false, val cached: Boolean = false)
+@Serializable
+data class Msg(
+    val user: Boolean,
+    val text: String,
+    val sources: List<Source> = emptyList(),
+    val error: Boolean = false,
+    val cached: Boolean = false,
+    val ts: Long = 0L,
+    val book: String? = null,
+)
+
+/** متن سهمیه برای نمایش؛ null یعنی سهمیه‌ای تعریف نشده و چیزی نشان داده نمی‌شود */
+fun quotaLabel(remaining: Int?): String? = when {
+    remaining == null -> null
+    remaining <= 0 -> "سهمیهٔ امروز تمام شده؛ جستجو همچنان رایگان است"
+    else -> "سهمیهٔ امروز: ${remaining.fa()} پرسش باقی مانده"
+}
 
 class AppVM(app: Application) : AndroidViewModel(app) {
     val store = Store(app).also { Api.deviceId = it.deviceId }
@@ -24,7 +43,14 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     var searching by mutableStateOf(false); private set
     var searchError by mutableStateOf<String?>(null); private set
 
-    init { refreshBooks() }
+    init {
+        refreshBooks()
+        viewModelScope.launch {
+            val old = withContext(Dispatchers.IO) { store.loadChat() }
+            if (messages.isEmpty()) messages.addAll(old)
+        }
+        refreshQuota()
+    }
 
     fun refreshBooks() = viewModelScope.launch {
         runCatching { Api.books() }.onSuccess { store.syncVersions(it); books = it; store.saveBooks(it); booksError = null; offlineTick++ }
@@ -32,17 +58,36 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     }
     fun title(id: String) = books.firstOrNull { it.id == id }?.title ?: id
 
+    /** خواندن سهمیه بدون مصرف؛ اگر سرور قدیمی باشد یا اینترنت نباشد بی‌صدا رد می‌شود */
+    fun refreshQuota() = viewModelScope.launch {
+        runCatching { Api.quota() }.onSuccess { remaining = it.remaining }
+    }
+
+    private fun persist() {
+        val snap = messages.toList()
+        viewModelScope.launch(Dispatchers.IO) { store.saveChat(snap) }
+    }
+
     fun ask(q: String) {
         val t = q.trim(); if (t.isEmpty() || thinking) return
-        messages += Msg(true, t); thinking = true
+        val book = scope
+        messages += Msg(true, t, ts = System.currentTimeMillis(), book = book); thinking = true
+        persist()
         viewModelScope.launch {
-            runCatching { Api.ask(t, scope) }
-                .onSuccess { r -> messages += Msg(false, r.answer, r.sources.distinctBy { it.book to it.page }, cached = r.cached); r.remaining?.let { remaining = it } }
-                .onFailure { messages += Msg(false, it.message ?: "خطا", error = true) }
+            runCatching { Api.ask(t, book) }
+                .onSuccess { r ->
+                    messages += Msg(false, r.answer, r.sources.distinctBy { it.book to it.page }, cached = r.cached, ts = System.currentTimeMillis(), book = book)
+                    remaining = r.remaining
+                }
+                .onFailure { messages += Msg(false, it.message ?: "خطا", error = true, ts = System.currentTimeMillis(), book = book) }
             thinking = false
+            persist()
         }
     }
-    fun clearChat() = messages.clear()
+    fun clearChat() {
+        messages.clear()
+        viewModelScope.launch(Dispatchers.IO) { store.clearChat() }
+    }
 
     fun search() {
         val q = searchQuery.trim(); if (q.isEmpty()) return

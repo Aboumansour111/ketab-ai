@@ -26,3 +26,10 @@ app/src/main/java/.../
 **بیلد:** هر push روی `android/**` → GitHub Actions (`.github/workflows/android.yml`) فونت وزیرمتن را دانلود، APK را با کلید debug امضا و در Releases منتشر می‌کند. لوکال: Android Studio → پوشه `android` را باز کنید (فونت‌ها را در `app/src/main/res/font` با نام‌های `vazirmatn_regular.ttf` و `vazirmatn_bold.ttf` بگذارید).
 
 **امضا:** APK با `app/ketab-release.p12` امضا می‌شود (رمز در `app/build.gradle.kts`) تا آپدیت‌ها روی نسخه قبلی نصب شوند. برای انتشار عمومی، رمز را به GitHub Secrets منتقل کنید؛ این فایل را گم نکنید.
+
+
+## تست‌ها و اسکرین‌شات طراحی
+- `gradle testDebugUnitTest`: تست‌های واحد (ارقام فارسی، متن سهمیه، ذخیره/بازخوانی تاریخچهٔ گفتگو، markdown).
+- `gradle recordRoborazziDebug`: اسکرین‌شات صفحه‌ها (۳۶۰dp، راست‌به‌چپ) در `app/build/outputs/roborazzi` — در CI با نام artifact `screenshots`.
+- تاریخچهٔ گفتگو در `filesDir/chat.json` (آخرین ۲۰۰ پیام) ذخیره می‌شود و «گفتگوی تازه» آن را پاک می‌کند.
+- سرور: `cd server && pip install -r requirements-dev.txt && python -m pytest tests -q`.

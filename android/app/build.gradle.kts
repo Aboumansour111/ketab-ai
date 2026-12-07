@@ -3,6 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
+    id("io.github.takahirom.roborazzi")
 }
 android {
     namespace = "ir.ketab.ai"
@@ -30,6 +31,11 @@ android {
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+        // تست‌های تصویری Robolectric منابع و فونت واقعی را رندر می‌کنند
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 dependencies {
     val bom = platform("androidx.compose:compose-bom:2024.12.01")
@@ -46,4 +52,12 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    testImplementation("junit:junit:4.13.2")
+    // اسکرین‌شات طراحی (فقط debug): ./gradlew recordRoborazziDebug -> app/build/outputs/roborazzi
+    testDebugImplementation("org.robolectric:robolectric:4.13")
+    testDebugImplementation("io.github.takahirom.roborazzi:roborazzi:1.32.2")
+    testDebugImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.32.2")
+    testDebugImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit
 @Serializable data class AskReq(val question: String, val book: String? = null)
 @Serializable data class AskRes(val answer: String, val sources: List<Source> = emptyList(), val remaining: Int? = null, val cached: Boolean = false)
 @Serializable data class Err(val detail: String = "")
+@Serializable data class QuotaRes(val limit: Int? = null, val remaining: Int? = null)
 
 class ApiException(msg: String) : Exception(msg)
 
@@ -55,6 +56,18 @@ object Api {
         val body = json.encodeToString(AskReq(q, book)).toRequestBody("application/json".toMediaType())
         return json.decodeFromString(call(Request.Builder().url("$base/ask").header("X-Device-Id", deviceId).post(body).build()))
     }
+    /** سهمیه باقی‌مانده امروز، بدون مصرف آن */
+    suspend fun quota(): QuotaRes =
+        json.decodeFromString(call(Request.Builder().url("$base/quota").header("X-Device-Id", deviceId).build()))
+}
+
+/** ذخیره و بازخوانی تاریخچه گفتگو؛ فقط آخرین [MAX] پیام نگه داشته می‌شود */
+object ChatCodec {
+    const val MAX = 200
+    private val json = Json { ignoreUnknownKeys = true }
+    private val ser = ListSerializer(Msg.serializer())
+    fun encode(list: List<Msg>): String = json.encodeToString(ser, list.takeLast(MAX))
+    fun decode(s: String?): List<Msg> = if (s.isNullOrBlank()) emptyList() else runCatching { json.decodeFromString(ser, s) }.getOrDefault(emptyList())
 }
 
 /** کتابخانه آفلاین + تنظیمات ساده */
@@ -74,6 +87,11 @@ class Store(private val ctx: Context) {
         val s = bookmarks(book).toMutableSet(); if (!s.add(p)) s.remove(p)
         prefs.edit().putStringSet("bm_$book", s.map { it.toString() }.toSet()).apply()
     }
+
+    private val chatFile = File(ctx.filesDir, "chat.json")
+    fun saveChat(list: List<Msg>) = runCatching { chatFile.writeText(ChatCodec.encode(list)) }
+    fun loadChat(): List<Msg> = ChatCodec.decode(runCatching { chatFile.readText() }.getOrNull())
+    fun clearChat() { chatFile.delete() }
 
     fun cachedBooks(): List<Book> = runCatching { json.decodeFromString<List<Book>>(File(dir, "_books.json").readText()) }.getOrDefault(emptyList())
     fun saveBooks(b: List<Book>) = File(dir, "_books.json").writeText(json.encodeToString(b))

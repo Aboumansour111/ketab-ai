@@ -21,6 +21,13 @@ jobs:
           mkdir -p app/src/main/res/font
           curl -sSfL -o app/src/main/res/font/vazirmatn_regular.ttf https://github.com/rastikerdar/vazirmatn/raw/master/fonts/ttf/Vazirmatn-Regular.ttf
           curl -sSfL -o app/src/main/res/font/vazirmatn_bold.ttf https://github.com/rastikerdar/vazirmatn/raw/master/fonts/ttf/Vazirmatn-Bold.ttf
+      - name: Unit tests
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
+      - name: Design screenshots (Roborazzi, RTL, 360dp)
+        run: gradle recordRoborazziDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshots, path: android/app/build/outputs/roborazzi/ }
       - name: Build
         run: gradle assembleRelease --no-daemon --stacktrace
       - name: Rename

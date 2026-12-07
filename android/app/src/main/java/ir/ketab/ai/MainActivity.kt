@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -45,11 +46,12 @@ fun App(vm: AppVM = viewModel()) {
     var reader by remember { mutableStateOf<ReaderTarget?>(null) }
     val open: (ReaderTarget) -> Unit = { reader = it }
 
-    Box(Modifier.fillMaxSize().background(BgBrush)) {
+    Box(Modifier.fillMaxSize().background(BgBrush).starPattern()) {
         Scaffold(
             containerColor = Color.Transparent,
             bottomBar = {
-                NavigationBar(containerColor = Color(0xE60E1430), tonalElevation = 0.dp) {
+                NavigationBar(containerColor = Color(0xF20A0F22), tonalElevation = 0.dp,
+                    modifier = Modifier.drawBehind { drawLine(GoldLine, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, 0f), 1.dp.toPx()) }) {
                     tabs.forEachIndexed { i, t ->
                         NavigationBarItem(selected = tab == i, onClick = { tab = i },
                             icon = { Icon(t.icon, null) }, label = { Text(t.label) },

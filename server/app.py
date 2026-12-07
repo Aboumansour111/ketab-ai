@@ -19,8 +19,12 @@ STOP = set(norm(w) for w in 'نظر نویسنده درباره نقش چیست 
 
 # books: books/<id>.json = {"id","title","author","pages":[{"page":n,"text":..}], "header_regex": optional}
 BOOKS, CHUNKS = {}, []
-for f in sorted(glob.glob(os.path.join(BASE, 'books', '*.json'))):
-    b = json.load(open(f)); b['_v'] = int(os.path.getmtime(f)); BOOKS[b['id']] = b
+TFS, LENS, DF = [], [], collections.Counter()
+N, AVG = 1, 1
+
+def chunk_book(b):
+    """تکه‌تکه کردن صفحه‌های یک کتاب به قطعه‌های ~۴۵۰ نویسه‌ای"""
+    out = []
     hdr = re.compile(b['header_regex'], re.M) if b.get('header_regex') else None
     for p in b['pages']:
         t = hdr.sub('', p['text']).strip() if hdr else p['text']
@@ -30,13 +34,28 @@ for f in sorted(glob.glob(os.path.join(BASE, 'books', '*.json'))):
             paras += re.split(r'(?<=[.!؟?])\s+', x) if len(x) > 700 else [x]
         for para in paras:
             buf += para + ' '
-            if len(buf) > 450: CHUNKS.append((b['id'], p['page'], buf.strip())); buf = ''
-        if buf.strip(): CHUNKS.append((b['id'], p['page'], buf.strip()))
-TFS, LENS, DF = [], [], collections.Counter()
-for c in CHUNKS:
-    t = re.findall(r'\w+', norm(c[2])); tf = collections.Counter(t)
-    TFS.append(tf); LENS.append(len(t)); DF.update(tf.keys())
-N = max(len(CHUNKS), 1); AVG = sum(LENS) / N if LENS else 1
+            if len(buf) > 450: out.append((b['id'], p['page'], buf.strip())); buf = ''
+        if buf.strip(): out.append((b['id'], p['page'], buf.strip()))
+    return out
+
+def build_index(books):
+    """ساخت ایندکس BM25 از فهرست کتاب‌ها (برای سرور و تست‌ها)"""
+    global N, AVG
+    BOOKS.clear(); CHUNKS.clear(); TFS.clear(); LENS.clear(); DF.clear()
+    for b in books:
+        BOOKS[b['id']] = b; CHUNKS.extend(chunk_book(b))
+    for c in CHUNKS:
+        t = re.findall(r'\w+', norm(c[2])); tf = collections.Counter(t)
+        TFS.append(tf); LENS.append(len(t)); DF.update(tf.keys())
+    N = max(len(CHUNKS), 1); AVG = (sum(LENS) / N) if LENS else 1
+
+def load_books(folder):
+    out = []
+    for f in sorted(glob.glob(os.path.join(folder, '*.json'))):
+        b = json.load(open(f)); b['_v'] = int(os.path.getmtime(f)); out.append(b)
+    return out
+
+build_index(load_books(os.path.join(BASE, 'books')))
 
 def search(q, k=6, book=None):
     qs = [w for w in re.findall(r'\w+', norm(q)) if w not in STOP] or re.findall(r'\w+', norm(q))
@@ -51,20 +70,27 @@ def search(q, k=6, book=None):
     sc.sort(reverse=True)
     return [{'book': CHUNKS[i][0], 'title': BOOKS[CHUNKS[i][0]]['title'], 'page': CHUNKS[i][1], 'score': round(s, 2), 'text': CHUNKS[i][2]} for s, i in sc[:k]]
 
-db = sqlite3.connect(os.path.join(BASE, 'state.db'), check_same_thread=False)
+db = sqlite3.connect(os.environ.get('KETAB_DB', os.path.join(BASE, 'state.db')), check_same_thread=False)
 db.execute('create table if not exists usage(day text, device text, n int, primary key(day,device))')
 db.execute('create table if not exists cache(h text primary key, answer text, sources text, ts int)')
 db.commit()
 
+def today(): return time.strftime('%Y-%m-%d', time.gmtime())
+
+def quota_left(device):
+    """سهمیه باقی‌مانده امروز بدون مصرف؛ None یعنی سهمیه خاموش است"""
+    if not USER_DAILY: return None
+    row = db.execute('select n from usage where day=? and device=?', (today(), device)).fetchone()
+    return max(USER_DAILY - (row[0] if row else 0), 0)
+
 def bump(device):
-    day = time.strftime('%Y-%m-%d', time.gmtime())
+    day = today()
     tot = db.execute('select coalesce(sum(n),0) from usage where day=?', (day,)).fetchone()[0]
-    mine = db.execute('select coalesce(n,0) from usage where day=? and device=?', (day, device)).fetchone()
-    mine = mine[0] if mine else 0
+    left = quota_left(device)
     if GLOBAL_DAILY and tot >= GLOBAL_DAILY: raise HTTPException(429, 'سقف روزانه سرویس پر شده؛ فردا دوباره امتحان کنید.')
-    if USER_DAILY and mine >= USER_DAILY: raise HTTPException(429, f'سهمیه امروز شما ({USER_DAILY} پرسش) تمام شده.')
+    if left is not None and left <= 0: raise HTTPException(429, f'سهمیه امروز شما ({USER_DAILY} پرسش) تمام شده.')
     db.execute('insert into usage values(?,?,1) on conflict(day,device) do update set n=n+1', (day, device)); db.commit()
-    return (USER_DAILY - mine - 1) if USER_DAILY else None
+    return None if left is None else left - 1
 
 SYSTEM = (
     'تو پژوهشگری دقیق در کتاب‌های امام احمدالحسن ع و انصار ایشان هستی. فقط از متن‌های داده‌شده استفاده کن و از دانسته‌های بیرونی چیزی اضافه نکن.\n'
@@ -143,7 +169,7 @@ app = FastAPI(title='Ketab AI')
 def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': ALT_MODEL or MODEL, 'fallback': MODEL, 'last': LAST['provider'], 'key': bool(KEY)}
 
 @app.get('/books')
-def books(): return [{'id': b['id'], 'title': b['title'], 'author': b.get('author', ''), 'source': b.get('source', ''), 'pages': len(b['pages']), 'version': b['_v']} for b in BOOKS.values()]
+def books(): return [{'id': b['id'], 'title': b['title'], 'author': b.get('author', ''), 'source': b.get('source', ''), 'pages': len(b['pages']), 'version': b.get('_v', 0)} for b in BOOKS.values()]
 
 @app.get('/books/{bid}/pages')
 def pages(bid: str, start: int = 1, count: int = Query(10, le=50)):
@@ -163,12 +189,17 @@ def ask(a: Ask, x_device_id: str = Header('anon')):
     if not q: raise HTTPException(400, 'empty')
     h = hashlib.sha256(f'{norm(q)}|{a.book}'.encode()).hexdigest()
     row = db.execute('select answer, sources from cache where h=?', (h,)).fetchone()
-    if row: return {'answer': row[0], 'sources': json.loads(row[1]), 'cached': True}
+    if row: return {'answer': row[0], 'sources': json.loads(row[1]), 'cached': True, 'remaining': quota_left(x_device_id)}
     left = bump(x_device_id)
     hits = retrieve(q, a.book)
-    if not hits: return {'answer': 'در کتاب‌ها مطلبی درباره این پرسش پیدا نشد.', 'sources': []}
+    if not hits: return {'answer': 'در کتاب‌ها مطلبی درباره این پرسش پیدا نشد.', 'sources': [], 'remaining': left}
     ctx = '\n\n'.join(f"[{x['title']}، صفحه {x['page']}]\n{x['text']}" for x in hits)
     ans = gemini(f'متن‌های کتاب:\n{ctx}\n\nپرسش: {q}')
     src = [{'book': x['book'], 'title': x['title'], 'page': x['page']} for x in hits]
     db.execute('insert or replace into cache values(?,?,?,?)', (h, ans, json.dumps(src, ensure_ascii=False), int(time.time()))); db.commit()
-    return {'answer': ans, 'sources': src}
+    return {'answer': ans, 'sources': src, 'remaining': left}
+
+@app.get('/quota')
+def quota(x_device_id: str = Header('anon')):
+    left = quota_left(x_device_id)
+    return {'limit': USER_DAILY or None, 'remaining': left}
