@@ -141,7 +141,7 @@ fun Modifier.goldOutline(radius: Int = 22) = this.clip(RoundedCornerShape(radius
 
 /** تبدیل markdown ساده (**پررنگ**، تیتر، فهرست) به متن قالب‌دار */
 fun md(s: String) = buildAnnotatedString {
-    val lines = s.lines()
+    val lines = s.trim().replace(Regex("\n{3,}"), "\n\n").lines()
     lines.forEachIndexed { i, raw ->
         var line = raw.trimEnd()
         val head = line.startsWith("#"); line = line.trimStart('#', ' ')

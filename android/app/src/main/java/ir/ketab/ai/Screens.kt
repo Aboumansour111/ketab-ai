@@ -275,6 +275,15 @@ private fun BookRow(vm: AppVM, b: Book, tick: Int, open: (ReaderTarget) -> Unit)
     }
 }
 
+/** عنوان کوتاه روی جلد: بخش اول عنوان، بدون شکستن وسط کلمه */
+fun coverTitle(title: String, max: Int = 22): String {
+    val head = title.substringBefore('،').substringBefore(" - ").trim()
+    if (head.length <= max) return head
+    val out = StringBuilder()
+    for (w in head.split(' ')) { if (out.length + w.length + 1 > max) break; if (out.isNotEmpty()) out.append(' '); out.append(w) }
+    return if (out.isEmpty()) head.take(max) else out.toString() + "…"
+}
+
 /** جلد کتاب: گرادیان عمیق، قاب طلایی دوخطه، ستارهٔ بالا و عنوان */
 @Composable
 fun BookCover(b: Book, modifier: Modifier = Modifier) {
@@ -287,7 +296,7 @@ fun BookCover(b: Book, modifier: Modifier = Modifier) {
         drawPath(starPath(androidx.compose.ui.geometry.Offset(size.width / 2, size.height * 0.24f), size.width * 0.13f), GoldBrush)
         drawRect(Color.Black.copy(alpha = 0.25f), androidx.compose.ui.geometry.Offset(size.width - 3.dp.toPx(), 0f), androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height))
     }, contentAlignment = Alignment.Center) {
-        Text(b.title.substringBefore('،').substringBefore(" - ").take(24), color = GoldLight,
+        Text(coverTitle(b.title), color = GoldLight,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp, lineHeight = 13.sp), textAlign = TextAlign.Center,
             maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 9.dp, end = 9.dp, top = 22.dp))
     }

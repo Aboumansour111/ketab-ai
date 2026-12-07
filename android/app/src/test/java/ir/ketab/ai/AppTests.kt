@@ -50,4 +50,11 @@ class AppTests {
         assertEquals("عنوان\n•  مورد مهم", a.text)
         assertTrue(a.spanStyles.isNotEmpty())
     }
+
+    @Test fun coverTitleDoesNotCutWords() {
+        assertEquals("یوم الحسین", coverTitle("یوم الحسین، جلد اول"))
+        assertEquals("احکام نورانی اسلام…", coverTitle("احکام نورانی اسلام (شرایع)، جلد ۱"))
+    }
+
+    @Test fun markdownCollapsesExtraBlankLines() = assertEquals("الف\n\nب", md("الف\n\n\n\nب\n").text)
 }
