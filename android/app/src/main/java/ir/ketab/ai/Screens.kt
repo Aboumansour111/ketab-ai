@@ -70,8 +70,15 @@ fun AskScreen(vm: AppVM, open: (ReaderTarget) -> Unit) {
     var input by rememberSaveable { mutableStateOf("") }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    LaunchedEffect(vm.messages.size, vm.thinking) { if (vm.messages.isNotEmpty()) list.animateScrollToItem(vm.messages.size) }
-    val send = { vm.ask(input); input = "" }
+    var lastSize by remember { mutableIntStateOf(vm.messages.size) }
+    LaunchedEffect(vm.messages.size, vm.thinking) {
+        if (vm.messages.isNotEmpty() && (vm.messages.size > lastSize || vm.thinking)) list.animateScrollToItem(vm.messages.size)
+        lastSize = vm.messages.size
+    }
+    var editing by remember { mutableStateOf<Int?>(null) }
+    var confirmDelete by remember { mutableStateOf<Int?>(null) }
+    val atBottom by remember { derivedStateOf { val info = list.layoutInfo; val last = info.visibleItemsInfo.lastOrNull(); last == null || last.index >= info.totalItemsCount - 1 } }
+    val send = { val e = editing; if (e != null) vm.editAt(e, input) else vm.ask(input); input = ""; editing = null }
 
     Column(Modifier.fillMaxSize().imePadding()) {
         Header("کتاب‌یار", "پاسخ از متن کتاب‌ها، با شماره صفحه") {
@@ -86,9 +93,28 @@ fun AskScreen(vm: AppVM, open: (ReaderTarget) -> Unit) {
         Box(Modifier.weight(1f)) {
             if (vm.messages.isEmpty()) Welcome { input = it; vm.ask(it); input = "" }
             else LazyColumn(state = list, contentPadding = PaddingValues(16.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(vm.messages) { m -> Bubble(m, open) }
+                itemsIndexed(vm.messages) { i, m ->
+                    Bubble(m, onDelete = { confirmDelete = i }, onEdit = if (m.user) ({ editing = i; input = m.text }) else null, open = open)
+                }
                 item { if (vm.thinking) Thinking() else Spacer(Modifier.height(4.dp)) }
             }
+            if (vm.messages.isNotEmpty() && !atBottom) SmallFloatingActionButton(
+                onClick = { scope.launch { list.animateScrollToItem(vm.messages.size) } },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                containerColor = Gold, contentColor = Ink, shape = CircleShape
+            ) { Icon(Icons.Rounded.KeyboardArrowDown, "رفتن به پایین") }
+        }
+        confirmDelete?.let { i ->
+            AlertDialog(onDismissRequest = { confirmDelete = null },
+                title = { Text("حذف پیام") },
+                text = { Text(if (vm.messages.getOrNull(i)?.user == true) "این پرسش و پاسخش حذف شود؟" else "این پاسخ حذف شود؟") },
+                confirmButton = { TextButton(onClick = { vm.deleteAt(i); if (editing != null) { editing = null; input = "" }; confirmDelete = null }) { Text("حذف", color = Danger) } },
+                dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("انصراف", color = Gold) } })
+        }
+        if (editing != null) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Edit, null, tint = Gold, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+            Text("ویرایش پرسش — با ارسال، پاسخ تازه گرفته می‌شود", color = Muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            TextButton(onClick = { editing = null; input = "" }) { Text("لغو", color = Gold) }
         }
         Row(Modifier.padding(12.dp, 8.dp).goldOutline(28).padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             TextField(input, { input = it }, Modifier.weight(1f), placeholder = { Text("سؤالت را بپرس…", color = Muted) },
@@ -165,13 +191,24 @@ internal fun Welcome(onPick: (String) -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun Bubble(m: Msg, open: (ReaderTarget) -> Unit) {
+internal fun Bubble(m: Msg, onDelete: (() -> Unit)? = null, onEdit: (() -> Unit)? = null, open: (ReaderTarget) -> Unit) {
     val clip = LocalClipboardManager.current
-    if (m.user) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-        Column(Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).background(GoldBrush).padding(16.dp, 12.dp)) {
-            Text(m.text, color = Ink, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
-            if (m.ts > 0) Text(clock(m.ts), color = Ink.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.End))
+    if (m.user) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.CenterVertically) {
+        var menu by remember { mutableStateOf(false) }
+        Box {
+            Column(Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)).background(GoldBrush)
+                .combinedClickable(onClick = { menu = true }, onLongClick = { menu = true }, onClickLabel = "گزینه‌های پیام").padding(16.dp, 12.dp)) {
+                Text(m.text, color = Ink, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
+                if (m.ts > 0) Text(clock(m.ts), color = Ink.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.End))
+            }
+            DropdownMenu(menu, { menu = false }) {
+                if (onEdit != null) DropdownMenuItem(text = { Text("ویرایش") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) }, onClick = { menu = false; onEdit() })
+                DropdownMenuItem(text = { Text("کپی") }, leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) }, onClick = { menu = false; clip.setText(AnnotatedString(m.text)) })
+                if (onDelete != null) DropdownMenuItem(text = { Text("حذف", color = Danger) }, leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = Danger) }, onClick = { menu = false; onDelete() })
+            }
         }
     } else Column(Modifier.fillMaxWidth().goldOutline(22).drawBehind {
             drawRect(if (m.error) Danger else Gold, topLeft = androidx.compose.ui.geometry.Offset(size.width - 3.dp.toPx(), 0f), size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height))
@@ -184,6 +221,7 @@ internal fun Bubble(m: Msg, open: (ReaderTarget) -> Unit) {
             if (m.ts > 0) Text("  ·  ${clock(m.ts)}", color = Muted, style = MaterialTheme.typography.labelSmall)
             Spacer(Modifier.weight(1f))
             if (!m.error) IconButton(onClick = { clip.setText(AnnotatedString(m.text)) }, Modifier.size(32.dp)) { Icon(Icons.Rounded.ContentCopy, "کپی", tint = Muted, modifier = Modifier.size(18.dp)) }
+            if (onDelete != null) IconButton(onClick = onDelete, Modifier.size(32.dp)) { Icon(Icons.Rounded.DeleteOutline, "حذف", tint = Muted, modifier = Modifier.size(18.dp)) }
         }
         Spacer(Modifier.height(6.dp))
         SelectionContainer { Text(md(m.text), color = Color(0xFFEDEFF7), style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 29.sp)) }

@@ -84,6 +84,20 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             persist()
         }
     }
+    /** حذف یک پیام؛ اگر پرسش کاربر باشد، پاسخِ بلافاصله بعدش هم حذف می‌شود */
+    fun deleteAt(i: Int) {
+        if (i !in messages.indices || thinking) return
+        val isUser = messages[i].user
+        messages.removeAt(i)
+        if (isUser && i < messages.size && !messages[i].user) messages.removeAt(i)
+        persist()
+    }
+    /** ویرایش پرسش: پیام‌های از این پرسش به بعد حذف و پرسش تازه فرستاده می‌شود */
+    fun editAt(i: Int, newText: String) {
+        if (i !in messages.indices || thinking || newText.isBlank()) return
+        while (messages.size > i) messages.removeAt(messages.size - 1)
+        ask(newText)
+    }
     fun clearChat() {
         messages.clear()
         viewModelScope.launch(Dispatchers.IO) { store.clearChat() }
