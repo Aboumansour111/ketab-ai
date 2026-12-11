@@ -192,7 +192,6 @@ internal fun Welcome(onPick: (String) -> Unit) {
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun Bubble(m: Msg, onDelete: (() -> Unit)? = null, onEdit: (() -> Unit)? = null, open: (ReaderTarget) -> Unit) {
     val clip = LocalClipboardManager.current
