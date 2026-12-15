@@ -12,6 +12,7 @@ ALT_MODEL = os.environ.get('ALT_MODEL', '')
 PRI_BASE = os.environ.get('PRIMARY_BASE_URL', '').rstrip('/')
 PRI_KEY = os.environ.get('PRIMARY_API_KEY', '')
 PRI_MODEL = os.environ.get('PRIMARY_MODEL', '')
+PRI_TIMEOUT = float(os.environ.get('PRIMARY_TIMEOUT', '30'))  # مدل رایگان گاهی صف دارد؛ زود سراغ پشتیبان برو
 USER_DAILY = int(os.environ.get('USER_DAILY_LIMIT', '0'))  # 0 = بدون محدودیت
 GLOBAL_DAILY = int(os.environ.get('GLOBAL_DAILY_LIMIT', '0'))  # 0 = بدون محدودیت
 
@@ -110,13 +111,13 @@ EXPAND = ('برای جستجوی کلیدواژه‌ای در کتاب‌های 
           'مفاهیم فقهی/تاریخی مرتبط، مترادف‌ها، و اصطلاحات کتابی (مثلاً «بچه ۱۴ ساله نماز» → «بلوغ»، «سن بلوغ پسر»، «نشانه‌های بلوغ»، «تکلیف»، «نماز کودک»، «احتلام»). '
           'فقط یک آرایه JSON از رشته‌ها برگردان.')
 
-def gen_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None):
+def gen_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None, timeout=90):
     base, key, model = base or ALT_BASE, key or ALT_KEY, model or ALT_MODEL
     body = {'model': model, 'temperature': temp, 'max_tokens': max_tokens + 2000,
             'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': prompt}]}
     req = urllib.request.Request(base + '/chat/completions', data=json.dumps(body).encode(),
                                  headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key, 'User-Agent': 'curl/8.5.0'})
-    r = json.load(urllib.request.urlopen(req, timeout=90))
+    r = json.load(urllib.request.urlopen(req, timeout=timeout))
     t = (r['choices'][0]['message'].get('content') or '').strip()
     if not t: raise ValueError('empty')
     if json_mode:
@@ -139,7 +140,7 @@ def gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
     # گسترش پرسش (JSON) با مدل اصلی کند و نامطمئن است؛ مدل اصلی فقط برای پاسخ نهایی
     if PRI_KEY and PRI_BASE and PRI_MODEL and not json_mode:
         try:
-            t = gen_alt(system, prompt, max_tokens, temp, json_mode, PRI_BASE, PRI_KEY, PRI_MODEL); LAST['provider'] = PRI_MODEL; return t
+            t = gen_alt(system, prompt, max_tokens, temp, json_mode, PRI_BASE, PRI_KEY, PRI_MODEL, PRI_TIMEOUT); LAST['provider'] = PRI_MODEL; return t
         except Exception as e:
             LAST['err'] = (repr(e) + ' ' + (e.read()[:200].decode('utf-8','replace') if hasattr(e, 'read') else ''))[:300]
             print('primary failed, falling back:', LAST['err'], flush=True)
