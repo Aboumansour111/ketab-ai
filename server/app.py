@@ -115,6 +115,9 @@ def gen_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, mo
     base, key, model = base or ALT_BASE, key or ALT_KEY, model or ALT_MODEL
     body = {'model': model, 'temperature': temp, 'max_tokens': max_tokens + 2000,
             'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': prompt}]}
+    if 'deepseek' in model.lower() and os.environ.get('PRIMARY_THINKING', 'off') == 'off':
+        body['thinking'] = {'type': 'disabled'}  # بدون استدلال: سریع‌تر و توکن کمتر
+        body['max_tokens'] = max_tokens + 500
     req = urllib.request.Request(base + '/chat/completions', data=json.dumps(body).encode(),
                                  headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key, 'User-Agent': 'curl/8.5.0'})
     r = json.load(urllib.request.urlopen(req, timeout=timeout))
