@@ -24,8 +24,33 @@ import java.util.concurrent.TimeUnit
 @Serializable data class AskRes(val answer: String, val sources: List<Source> = emptyList(), val remaining: Int? = null, val cached: Boolean = false)
 @Serializable data class Err(val detail: String = "")
 @Serializable data class QuotaRes(val limit: Int? = null, val remaining: Int? = null)
+@Serializable data class Health(val ok: Boolean = false, val books: Int = 0, val chunks: Int = 0, val model: String = "")
 
-class ApiException(msg: String) : Exception(msg)
+/** یک پرسش و پاسخ در تاریخچهٔ ماندگار؛ [fav] یعنی نشان‌شده */
+@Serializable
+data class QaEntry(
+    val id: Long,
+    val question: String,
+    val answer: String,
+    val sources: List<Source> = emptyList(),
+    val ts: Long = 0L,
+    val book: String? = null,
+    val fav: Boolean = false,
+)
+
+/** متن قابل اشتراک یک پاسخ همراه با منابع (کتاب و صفحه) */
+fun shareText(question: String?, answer: String, sources: List<Source>): String = buildString {
+    if (!question.isNullOrBlank()) append("❓ ").append(question.trim()).append("\n\n")
+    append(plain(answer).trim())
+    if (sources.isNotEmpty()) {
+        append("\n\n📚 منابع:")
+        sources.forEach { append("\n• ").append(it.title).append("، ص ").append(it.page.fa()) }
+    }
+    append("\n\n— کتاب‌یار")
+}
+
+/** [offline] یعنی اصلاً به سرور نرسیدیم (اینترنت یا سرور در دسترس نیست) */
+class ApiException(msg: String, val offline: Boolean = false, val code: Int = 0) : Exception(msg)
 
 object Api {
     private val json = Json { ignoreUnknownKeys = true }
@@ -39,11 +64,13 @@ object Api {
                 val body = r.body?.string().orEmpty()
                 if (!r.isSuccessful) {
                     val d = runCatching { json.decodeFromString<Err>(body).detail }.getOrNull()
-                    throw ApiException(d?.takeIf { it.isNotBlank() } ?: "خطای سرور (${r.code})")
+                    throw ApiException(d?.takeIf { it.isNotBlank() } ?: "خطای سرور (${r.code.fa()})", code = r.code)
                 }
                 body
             }
-        } catch (e: ApiException) { throw e } catch (e: Exception) { throw ApiException("اتصال به سرور برقرار نشد. اینترنت را بررسی کنید.") }
+        } catch (e: ApiException) { throw e
+        } catch (e: java.net.SocketTimeoutException) { throw ApiException("پاسخ سرور بیش از حد طول کشید. دوباره تلاش کنید.", offline = true)
+        } catch (e: Exception) { throw ApiException("اتصال به سرور برقرار نشد. اینترنت را بررسی کنید.", offline = true) }
     }
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
@@ -57,6 +84,7 @@ object Api {
         return json.decodeFromString(call(Request.Builder().url("$base/ask").header("X-Device-Id", deviceId).post(body).build()))
     }
     /** سهمیه باقی‌مانده امروز، بدون مصرف آن */
+    suspend fun health(): Health = json.decodeFromString(call(Request.Builder().url("$base/health").build()))
     suspend fun quota(): QuotaRes =
         json.decodeFromString(call(Request.Builder().url("$base/quota").header("X-Device-Id", deviceId).build()))
 }
@@ -70,6 +98,20 @@ object ChatCodec {
     fun decode(s: String?): List<Msg> = if (s.isNullOrBlank()) emptyList() else runCatching { json.decodeFromString(ser, s) }.getOrDefault(emptyList())
 }
 
+/** تاریخچهٔ ماندگار پرسش و پاسخ؛ نشان‌شده‌ها هرگز به‌خاطر سقف حذف نمی‌شوند */
+object QaCodec {
+    const val MAX = 500
+    private val json = Json { ignoreUnknownKeys = true }
+    private val ser = ListSerializer(QaEntry.serializer())
+    fun trim(list: List<QaEntry>): List<QaEntry> {
+        if (list.size <= MAX) return list
+        val extra = list.size - MAX; var dropped = 0
+        return list.filter { e -> if (!e.fav && dropped < extra) { dropped++; false } else true }
+    }
+    fun encode(list: List<QaEntry>): String = json.encodeToString(ser, trim(list))
+    fun decode(s: String?): List<QaEntry> = if (s.isNullOrBlank()) emptyList() else runCatching { json.decodeFromString(ser, s) }.getOrDefault(emptyList())
+}
+
 /** کتابخانه آفلاین + تنظیمات ساده */
 class Store(private val ctx: Context) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -80,6 +122,11 @@ class Store(private val ctx: Context) {
     val deviceId: String get() = prefs.getString("device", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("device", it).apply() }
     var fontSize: Float get() = prefs.getFloat("font", 18f); set(v) = prefs.edit().putFloat("font", v).apply()
     var sepia: Boolean get() = prefs.getBoolean("sepia", false); set(v) = prefs.edit().putBoolean("sepia", v).apply()
+    /** ۰ = پیروی از سیستم، ۱ = روشن، ۲ = تیره */
+    var themeMode: Int get() = prefs.getInt("theme", 0); set(v) = prefs.edit().putInt("theme", v).apply()
+    /** اندازهٔ متن پاسخ‌ها (sp) */
+    var answerFont: Float get() = prefs.getFloat("answer_font", 16f); set(v) = prefs.edit().putFloat("answer_font", v).apply()
+    var onboarded: Boolean get() = prefs.getBoolean("onboarded", false); set(v) = prefs.edit().putBoolean("onboarded", v).apply()
     fun lastPage(book: String) = prefs.getInt("last_$book", 1)
     fun setLastPage(book: String, p: Int) = prefs.edit().putInt("last_$book", p).apply()
     fun bookmarks(book: String): Set<Int> = prefs.getStringSet("bm_$book", emptySet())!!.mapNotNull { it.toIntOrNull() }.toSet()
@@ -92,6 +139,10 @@ class Store(private val ctx: Context) {
     fun saveChat(list: List<Msg>) = runCatching { chatFile.writeText(ChatCodec.encode(list)) }
     fun loadChat(): List<Msg> = ChatCodec.decode(runCatching { chatFile.readText() }.getOrNull())
     fun clearChat() { chatFile.delete() }
+
+    private val qaFile = File(ctx.filesDir, "history.json")
+    fun saveHistory(list: List<QaEntry>) = runCatching { qaFile.writeText(QaCodec.encode(list)) }
+    fun loadHistory(): List<QaEntry> = QaCodec.decode(runCatching { qaFile.readText() }.getOrNull())
 
     fun cachedBooks(): List<Book> = runCatching { json.decodeFromString<List<Book>>(File(dir, "_books.json").readText()) }.getOrDefault(emptyList())
     fun saveBooks(b: List<Book>) = File(dir, "_books.json").writeText(json.encodeToString(b))

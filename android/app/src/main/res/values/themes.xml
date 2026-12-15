@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Ketab" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.Ketab" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
-    <color name="bg">#0B1020</color>
-    <color name="gold">#E8B45A</color>
+    <color name="bg">#FAF5EC</color>
+    <color name="gold">#C9A24E</color>
 </resources>

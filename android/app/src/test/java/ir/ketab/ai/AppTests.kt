@@ -57,4 +57,35 @@ class AppTests {
     }
 
     @Test fun markdownCollapsesExtraBlankLines() = assertEquals("الف\n\nب", md("الف\n\n\n\nب\n").text)
+
+    @Test fun shareTextHasQuestionAnswerAndSources() {
+        val t = shareText("زکات؟", "**خلاصه:** نُه چیز", listOf(Source("b1", "شرایع", 142)))
+        assertTrue(t.contains("زکات؟"))
+        assertTrue(t.contains("خلاصه: نُه چیز"))
+        assertTrue(!t.contains("**"))
+        assertTrue(t.contains("شرایع، ص ۱۴۲"))
+    }
+
+    @Test fun historyRoundTripAndTrimKeepsFavorites() {
+        val list = (1..QaCodec.MAX + 10).map { QaEntry(it.toLong(), "پ$it", "ج$it", fav = it <= 3) }
+        val back = QaCodec.decode(QaCodec.encode(list))
+        assertEquals(QaCodec.MAX, back.size)
+        assertEquals(3, back.count { it.fav })
+        assertEquals("پ${QaCodec.MAX + 10}", back.last().question)
+        assertEquals(emptyList<QaEntry>(), QaCodec.decode("خراب"))
+    }
+
+    @Test fun filterHistoryByFavAndText() {
+        val list = listOf(QaEntry(1, "تیمم چیست", "پاسخ", ts = 1), QaEntry(2, "زکات", "نه چیز", ts = 2, fav = true))
+        assertEquals(listOf(2L), filterHistory(list, "", true).map { it.id })
+        assertEquals(listOf(1L), filterHistory(list, "تیمم", false).map { it.id })
+        assertEquals(listOf(2L, 1L), filterHistory(list, "", false).map { it.id })
+    }
+
+    @Test fun filterBooksNormalizesArabicLetters() {
+        val books = listOf(Book("a", "یوم الحسین", "دکتر علاء سالم", 10), Book("b", "شرایع", "امام", 5))
+        assertEquals(listOf("a"), filterBooks(books, "يوم", null, false) { false }.map { it.id })
+        assertEquals(listOf("b"), filterBooks(books, "", "امام", false) { false }.map { it.id })
+        assertEquals(listOf("b"), filterBooks(books, "", null, true) { it == "b" }.map { it.id })
+    }
 }

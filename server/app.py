@@ -134,13 +134,14 @@ def gen_gemini(system, prompt, max_tokens, temp, json_mode):
     r = json.load(urllib.request.urlopen(req, timeout=60))
     return r['candidates'][0]['content']['parts'][0]['text']
 
-LAST = {'provider': ''}
+LAST = {'provider': '', 'err': ''}
 def gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
     if PRI_KEY and PRI_BASE and PRI_MODEL:
         try:
             t = gen_alt(system, prompt, max_tokens, temp, json_mode, PRI_BASE, PRI_KEY, PRI_MODEL); LAST['provider'] = PRI_MODEL; return t
         except Exception as e:
-            print('primary failed, falling back:', repr(e)[:200], flush=True)
+            LAST['err'] = (repr(e) + ' ' + (e.read()[:200].decode('utf-8','replace') if hasattr(e, 'read') else ''))[:300]
+            print('primary failed, falling back:', LAST['err'], flush=True)
     if ALT_KEY and ALT_BASE and ALT_MODEL:
         try:
             t = gen_alt(system, prompt, max_tokens, temp, json_mode); LAST['provider'] = ALT_MODEL; return t
@@ -176,7 +177,7 @@ def gemini(prompt):
 app = FastAPI(title='Ketab AI')
 
 @app.get('/health')
-def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': PRI_MODEL or ALT_MODEL or MODEL, 'fallback': [m for m in (ALT_MODEL, MODEL) if m and m != (PRI_MODEL or ALT_MODEL or MODEL)], 'last': LAST['provider'], 'key': bool(KEY)}
+def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': PRI_MODEL or ALT_MODEL or MODEL, 'fallback': [m for m in (ALT_MODEL, MODEL) if m and m != (PRI_MODEL or ALT_MODEL or MODEL)], 'last': LAST['provider'], 'primary_error': LAST['err'], 'key': bool(KEY)}
 
 @app.get('/books')
 def books(): return [{'id': b['id'], 'title': b['title'], 'author': b.get('author', ''), 'source': b.get('source', ''), 'pages': len(b['pages']), 'version': b.get('_v', 0)} for b in BOOKS.values()]
