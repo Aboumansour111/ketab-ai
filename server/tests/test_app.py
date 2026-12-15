@@ -127,7 +127,7 @@ def test_ask_sources_and_context(client, m):
     assert 'کتاب زکات' in m._calls[-1]
 
 
-def test_provider_order_primary_then_alt_then_gemini(monkeypatch):
+def test_provider_order_alt_then_gemini_then_free(monkeypatch):
     monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
     for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODEL': 'free-model',
                  'ALT_BASE_URL': 'https://a/v1', 'ALT_API_KEY': 'k2', 'ALT_MODEL': 'alt-model', 'GEMINI_API_KEY': 'k3'}.items():
@@ -137,11 +137,12 @@ def test_provider_order_primary_then_alt_then_gemini(monkeypatch):
     tried = []
     def fake_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None, timeout=90):
         tried.append(model or app.ALT_MODEL)
-        if model == 'free-model': raise ValueError('rate limited')
-        return 'از ALT'
+        if model == 'free-model': return 'از رایگان'
+        raise ValueError('down')
     monkeypatch.setattr(app, 'gen_alt', fake_alt)
-    assert app.gen('s', 'p') == 'از ALT'
-    assert tried == ['free-model', 'alt-model'] and app.LAST['provider'] == 'alt-model'
+    monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: (_ for _ in ()).throw(ValueError('down')))
+    assert app.gen('s', 'p') == 'از رایگان'
+    assert tried == ['alt-model', 'free-model'] and app.LAST['provider'] == 'free-model'
     def fail_alt(*a, **k): raise ValueError('down')
     monkeypatch.setattr(app, 'gen_alt', fail_alt)
     monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: 'از جمینای')
