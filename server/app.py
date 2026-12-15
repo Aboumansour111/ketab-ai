@@ -8,6 +8,10 @@ KEY = os.environ.get('GEMINI_API_KEY', '')
 ALT_BASE = os.environ.get('ALT_BASE_URL', '').rstrip('/')
 ALT_KEY = os.environ.get('ALT_API_KEY', '')
 ALT_MODEL = os.environ.get('ALT_MODEL', '')
+# مدل اصلی (OpenAI-compatible، مثلاً sandbase رایگان)؛ اگر خطا داد یا سهمیه‌اش پر شد → ALT → Gemini
+PRI_BASE = os.environ.get('PRIMARY_BASE_URL', '').rstrip('/')
+PRI_KEY = os.environ.get('PRIMARY_API_KEY', '')
+PRI_MODEL = os.environ.get('PRIMARY_MODEL', '')
 USER_DAILY = int(os.environ.get('USER_DAILY_LIMIT', '0'))  # 0 = بدون محدودیت
 GLOBAL_DAILY = int(os.environ.get('GLOBAL_DAILY_LIMIT', '0'))  # 0 = بدون محدودیت
 
@@ -106,11 +110,12 @@ EXPAND = ('برای جستجوی کلیدواژه‌ای در کتاب‌های 
           'مفاهیم فقهی/تاریخی مرتبط، مترادف‌ها، و اصطلاحات کتابی (مثلاً «بچه ۱۴ ساله نماز» → «بلوغ»، «سن بلوغ پسر»، «نشانه‌های بلوغ»، «تکلیف»، «نماز کودک»، «احتلام»). '
           'فقط یک آرایه JSON از رشته‌ها برگردان.')
 
-def gen_alt(system, prompt, max_tokens, temp, json_mode):
-    body = {'model': ALT_MODEL, 'temperature': temp, 'max_tokens': max_tokens + 2000,
+def gen_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None):
+    base, key, model = base or ALT_BASE, key or ALT_KEY, model or ALT_MODEL
+    body = {'model': model, 'temperature': temp, 'max_tokens': max_tokens + 2000,
             'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': prompt}]}
-    req = urllib.request.Request(ALT_BASE + '/chat/completions', data=json.dumps(body).encode(),
-                                 headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + ALT_KEY, 'User-Agent': 'curl/8.5.0'})
+    req = urllib.request.Request(base + '/chat/completions', data=json.dumps(body).encode(),
+                                 headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key, 'User-Agent': 'curl/8.5.0'})
     r = json.load(urllib.request.urlopen(req, timeout=90))
     t = (r['choices'][0]['message'].get('content') or '').strip()
     if not t: raise ValueError('empty')
@@ -131,6 +136,11 @@ def gen_gemini(system, prompt, max_tokens, temp, json_mode):
 
 LAST = {'provider': ''}
 def gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
+    if PRI_KEY and PRI_BASE and PRI_MODEL:
+        try:
+            t = gen_alt(system, prompt, max_tokens, temp, json_mode, PRI_BASE, PRI_KEY, PRI_MODEL); LAST['provider'] = PRI_MODEL; return t
+        except Exception as e:
+            print('primary failed, falling back:', repr(e)[:200], flush=True)
     if ALT_KEY and ALT_BASE and ALT_MODEL:
         try:
             t = gen_alt(system, prompt, max_tokens, temp, json_mode); LAST['provider'] = ALT_MODEL; return t
@@ -166,7 +176,7 @@ def gemini(prompt):
 app = FastAPI(title='Ketab AI')
 
 @app.get('/health')
-def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': ALT_MODEL or MODEL, 'fallback': MODEL, 'last': LAST['provider'], 'key': bool(KEY)}
+def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': PRI_MODEL or ALT_MODEL or MODEL, 'fallback': [m for m in (ALT_MODEL, MODEL) if m and m != (PRI_MODEL or ALT_MODEL or MODEL)], 'last': LAST['provider'], 'key': bool(KEY)}
 
 @app.get('/books')
 def books(): return [{'id': b['id'], 'title': b['title'], 'author': b.get('author', ''), 'source': b.get('source', ''), 'pages': len(b['pages']), 'version': b.get('_v', 0)} for b in BOOKS.values()]

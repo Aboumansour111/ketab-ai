@@ -30,6 +30,9 @@ jobs:
     env:
       H: root@${{ secrets.DEPLOY_HOST }}
       KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      PRI_BASE: ${{ secrets.PRIMARY_BASE_URL }}
+      PRI_KEY: ${{ secrets.PRIMARY_API_KEY }}
+      PRI_MODEL: ${{ secrets.PRIMARY_MODEL }}
     steps:
       - uses: actions/checkout@v4
       - name: SSH key
@@ -45,4 +48,9 @@ jobs:
           setenv() { [ -z "$2" ] && return 0; [[ "$2" =~ ^[0-9]+$ ]] || { echo "bad $1"; exit 1; }; ssh -o BatchMode=yes $H "touch /opt/ketab/.env; grep -q '^$1=' /opt/ketab/.env && sed -i 's/^$1=.*/$1=$2/' /opt/ketab/.env || echo '$1=$2' >> /opt/ketab/.env"; }
           setenv USER_DAILY_LIMIT "${{ inputs.user_limit }}"
           setenv GLOBAL_DAILY_LIMIT "${{ inputs.global_limit }}"
+          # مدل اصلی از Secrets (فقط اگر تنظیم شده باشد)؛ مقدار در لاگ ماسک می‌شود
+          setsec() { [ -z "$2" ] && return 0; [[ "$2" =~ ^[A-Za-z0-9:/._-]+$ ]] || { echo "bad $1"; exit 1; }; ssh -o BatchMode=yes $H "touch /opt/ketab/.env; sed -i '/^$1=/d' /opt/ketab/.env; echo '$1=$2' >> /opt/ketab/.env; chmod 600 /opt/ketab/.env"; }
+          setsec PRIMARY_BASE_URL "$PRI_BASE"
+          setsec PRIMARY_API_KEY "$PRI_KEY"
+          setsec PRIMARY_MODEL "$PRI_MODEL"
           ssh -o BatchMode=yes $H 'cd /opt/ketab && [ -d venv ] || python3 -m venv venv; venv/bin/pip -q install -r requirements.txt; systemctl daemon-reload; systemctl restart ketab; for i in $(seq 1 30); do curl -fs localhost:8000/health && break; sleep 3; done; echo; curl -fs -H "X-Device-Id: ci-check" localhost:8000/quota'
