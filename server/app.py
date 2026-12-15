@@ -136,7 +136,8 @@ def gen_gemini(system, prompt, max_tokens, temp, json_mode):
 
 LAST = {'provider': '', 'err': ''}
 def gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
-    if PRI_KEY and PRI_BASE and PRI_MODEL:
+    # گسترش پرسش (JSON) با مدل اصلی کند و نامطمئن است؛ مدل اصلی فقط برای پاسخ نهایی
+    if PRI_KEY and PRI_BASE and PRI_MODEL and not json_mode:
         try:
             t = gen_alt(system, prompt, max_tokens, temp, json_mode, PRI_BASE, PRI_KEY, PRI_MODEL); LAST['provider'] = PRI_MODEL; return t
         except Exception as e:
