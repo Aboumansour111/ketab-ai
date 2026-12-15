@@ -139,24 +139,26 @@ def gen_gemini(system, prompt, max_tokens, temp, json_mode):
     return r['candidates'][0]['content']['parts'][0]['text']
 
 LAST = {'provider': '', 'err': ''}
+def _err(e): return (repr(e) + ' ' + (e.read()[:200].decode('utf-8','replace') if hasattr(e, 'read') else ''))[:300]
 def gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
-    # گسترش پرسش (JSON) با مدل اصلی کند و نامطمئن است؛ مدل اصلی فقط برای پاسخ نهایی
-    if PRI_KEY and PRI_BASE and PRI_MODEL and not json_mode:
-        try:
-            t = gen_alt(system, prompt, max_tokens, temp, json_mode, PRI_BASE, PRI_KEY, PRI_MODEL, PRI_TIMEOUT); LAST['provider'] = PRI_MODEL; return t
-        except Exception as e:
-            LAST['err'] = (repr(e) + ' ' + (e.read()[:200].decode('utf-8','replace') if hasattr(e, 'read') else ''))[:300]
-            print('primary failed, falling back:', LAST['err'], flush=True)
+    # ترتیب: Gemini (سریع) ← Gemini lite ← DeepSeek رایگان (فقط پشتیبان آخر، چون صفش کند است)
     if ALT_KEY and ALT_BASE and ALT_MODEL:
         try:
             t = gen_alt(system, prompt, max_tokens, temp, json_mode); LAST['provider'] = ALT_MODEL; return t
         except Exception as e:
-            print('alt failed, falling back to gemini:', repr(e)[:200], flush=True)
-    if not KEY: raise HTTPException(503, 'کلید هوش مصنوعی روی سرور تنظیم نشده.')
-    try:
-        t = gen_gemini(system, prompt, max_tokens, temp, json_mode); LAST['provider'] = MODEL; return t
-    except Exception:
-        raise HTTPException(502, 'هوش مصنوعی فعلاً در دسترس نیست؛ نتایج جستجو را ببینید.')
+            LAST['err'] = _err(e); print('alt failed:', LAST['err'], flush=True)
+    if KEY:
+        try:
+            t = gen_gemini(system, prompt, max_tokens, temp, json_mode); LAST['provider'] = MODEL; return t
+        except Exception as e:
+            LAST['err'] = _err(e); print('gemini failed:', LAST['err'], flush=True)
+    if PRI_KEY and PRI_BASE and PRI_MODEL and not json_mode:
+        try:
+            t = gen_alt(system, prompt, max_tokens, temp, json_mode, PRI_BASE, PRI_KEY, PRI_MODEL, 60); LAST['provider'] = PRI_MODEL; return t
+        except Exception as e:
+            LAST['err'] = _err(e); print('deepseek failed:', LAST['err'], flush=True)
+    if not (KEY or ALT_KEY or PRI_KEY): raise HTTPException(503, 'کلید هوش مصنوعی روی سرور تنظیم نشده.')
+    raise HTTPException(502, 'هوش مصنوعی فعلاً در دسترس نیست؛ نتایج جستجو را ببینید.')
 
 def expand(q):
     try:
@@ -182,7 +184,7 @@ def gemini(prompt):
 app = FastAPI(title='Ketab AI')
 
 @app.get('/health')
-def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': PRI_MODEL or ALT_MODEL or MODEL, 'fallback': [m for m in (ALT_MODEL, MODEL) if m and m != (PRI_MODEL or ALT_MODEL or MODEL)], 'last': LAST['provider'], 'primary_error': LAST['err'], 'key': bool(KEY)}
+def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': ALT_MODEL or MODEL or PRI_MODEL, 'fallback': [m for m in (MODEL, PRI_MODEL) if m and m != (ALT_MODEL or MODEL or PRI_MODEL)], 'last': LAST['provider'], 'primary_error': LAST['err'], 'key': bool(KEY)}
 
 @app.get('/books')
 def books(): return [{'id': b['id'], 'title': b['title'], 'author': b.get('author', ''), 'source': b.get('source', ''), 'pages': len(b['pages']), 'version': b.get('_v', 0)} for b in BOOKS.values()]
