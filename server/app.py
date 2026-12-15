@@ -142,11 +142,12 @@ LAST = {'provider': '', 'err': ''}
 def _err(e): return (repr(e) + ' ' + (e.read()[:200].decode('utf-8','replace') if hasattr(e, 'read') else ''))[:300]
 def gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
     # ترتیب: Gemini (سریع) ← Gemini lite ← DeepSeek رایگان (فقط پشتیبان آخر، چون صفش کند است)
-    if ALT_KEY and ALT_BASE and ALT_MODEL:
+    if ALT_KEY and ALT_BASE and ALT_MODEL and time.time() > LAST.get('alt_skip', 0):
         try:
-            t = gen_alt(system, prompt, max_tokens, temp, json_mode); LAST['provider'] = ALT_MODEL; return t
+            t = gen_alt(system, prompt, max_tokens, temp, json_mode, timeout=25); LAST['provider'] = ALT_MODEL; return t
         except Exception as e:
             LAST['err'] = _err(e); print('alt failed:', LAST['err'], flush=True)
+            if '429' in LAST['err'] or '503' in LAST['err']: LAST['alt_skip'] = time.time() + 600  # سهمیه/شلوغی: ۱۰ دقیقه سراغش نرو
     if KEY:
         try:
             t = gen_gemini(system, prompt, max_tokens, temp, json_mode); LAST['provider'] = MODEL; return t
