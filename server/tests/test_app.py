@@ -135,7 +135,7 @@ def test_provider_order_primary_then_alt_then_gemini(monkeypatch):
     import app
     app = importlib.reload(app)
     tried = []
-    def fake_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None):
+    def fake_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None, timeout=90):
         tried.append(model or app.ALT_MODEL)
         if model == 'free-model': raise ValueError('rate limited')
         return 'از ALT'
