@@ -118,9 +118,12 @@ def gen_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, mo
     base, key, model = base or ALT_BASE, key or ALT_KEY, model or ALT_MODEL
     body = {'model': model, 'temperature': temp, 'max_tokens': max_tokens + 2000,
             'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': prompt}]}
-    if 'deepseek' in model.lower() and os.environ.get('PRIMARY_THINKING', 'off') == 'off':
-        body['thinking'] = {'type': 'disabled'}  # بدون استدلال: سریع‌تر و توکن کمتر
-        body['max_tokens'] = max_tokens + 500
+    if os.environ.get('PRIMARY_THINKING', 'off') == 'off':
+        if 'deepseek' in model.lower():
+            body['thinking'] = {'type': 'disabled'}  # بدون استدلال: سریع‌تر و توکن کمتر
+            body['max_tokens'] = max_tokens + 500
+        elif 'glm' in model.lower():
+            body['reasoning'] = {'enabled': False}
     resp = HTTP.post(base + '/chat/completions', json=body, timeout=timeout,
                      headers={'Authorization': 'Bearer ' + key, 'User-Agent': 'curl/8.5.0'})
     resp.raise_for_status()
@@ -149,26 +152,35 @@ def _skippable(e):
     err = _err(e).lower()
     return isinstance(e, httpx.TimeoutException) or 'timeout' in err or '429' in err or '503' in err
 
+def _chain():
+    # ترتیب: مدل‌های رایگان توکن OpenRouter (GLM 5.3، بعد Gemma 4) ← Gemini مستقیم ← ALT ← روتر رایگان OpenRouter.
+    # وقتی سهمیهٔ روزانهٔ رایگان تمام شود (429)، آن مدل ۳۰ دقیقه کنار گذاشته می‌شود و Gemini جواب می‌دهد.
+    stages = []
+    pri = [m.strip() for m in os.environ.get('PRIMARY_MODELS', '').split(',') if m.strip()] or ['z-ai/glm-5.3:free', 'google/gemma-4-31b-it:free']
+    if PRI_KEY and PRI_BASE:
+        stages += [('pri', m, 15) for m in pri]
+    if KEY: stages.append(('gemini', MODEL, 30))
+    if ALT_KEY and ALT_BASE and ALT_MODEL: stages.append(('alt', ALT_MODEL, 8))
+    if PRI_KEY and PRI_BASE: stages.append(('pri', 'openrouter/free', 15))
+    return stages
+
 def gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
-    # ترتیب: Gemini مستقیم (سریع‌ترین مسیر واقعی) ← ALT (سقف ۸ ثانیه) ← DeepSeek رایگان (فقط پشتیبان آخر، چون صفش کند است)
-    # تایم‌اوت هم مثل 429/503 ارائه‌دهنده را مدتی کنار می‌گذارد تا هر پرسش جریمهٔ انتظار ندهد.
-    if KEY and time.time() > LAST.get('gemini_skip', 0):
+    skips = LAST.setdefault('skip', {})
+    for kind, model, timeout in _chain():
+        key = f'{kind}:{model}'
+        if time.time() < skips.get(key, 0): continue
         try:
-            t = gen_gemini(system, prompt, max_tokens, temp, json_mode); LAST['provider'] = MODEL; return t
+            if kind == 'gemini':
+                t = gen_gemini(system, prompt, max_tokens, temp, json_mode, timeout)
+            elif kind == 'alt':
+                t = gen_alt(system, prompt, max_tokens, temp, json_mode, timeout=timeout)
+            else:
+                t = gen_alt(system, prompt, max_tokens, temp, json_mode, PRI_BASE, PRI_KEY, model, timeout)
+            LAST['provider'] = model; return t
         except Exception as e:
-            LAST['err'] = _err(e); print('gemini failed:', LAST['err'], flush=True)
-            if _skippable(e): LAST['gemini_skip'] = time.time() + 300
-    if ALT_KEY and ALT_BASE and ALT_MODEL and time.time() > LAST.get('alt_skip', 0):
-        try:
-            t = gen_alt(system, prompt, max_tokens, temp, json_mode, timeout=8); LAST['provider'] = ALT_MODEL; return t
-        except Exception as e:
-            LAST['err'] = _err(e); print('alt failed:', LAST['err'], flush=True)
-            if _skippable(e): LAST['alt_skip'] = time.time() + 600
-    if PRI_KEY and PRI_BASE and PRI_MODEL and not json_mode:
-        try:
-            t = gen_alt(system, prompt, max_tokens, temp, json_mode, PRI_BASE, PRI_KEY, PRI_MODEL, 60); LAST['provider'] = PRI_MODEL; return t
-        except Exception as e:
-            LAST['err'] = _err(e); print('deepseek failed:', LAST['err'], flush=True)
+            LAST['err'] = _err(e); print(f'{key} failed:', LAST['err'], flush=True)
+            if '429' in LAST['err']: skips[key] = time.time() + 1800
+            elif _skippable(e): skips[key] = time.time() + 600
     if not (KEY or ALT_KEY or PRI_KEY): raise HTTPException(503, 'کلید هوش مصنوعی روی سرور تنظیم نشده.')
     raise HTTPException(502, 'هوش مصنوعی فعلاً در دسترس نیست؛ نتایج جستجو را ببینید.')
 
@@ -202,7 +214,7 @@ def gemini(prompt):
 app = FastAPI(title='Ketab AI')
 
 @app.get('/health')
-def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': MODEL if KEY else (ALT_MODEL or PRI_MODEL), 'fallback': [m for m in (ALT_MODEL, PRI_MODEL) if m and m != MODEL], 'last': LAST['provider'], 'primary_error': LAST['err'], 'key': bool(KEY), 'timing': LAST.get('timing', {})}
+def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': (_chain()[0][1] if _chain() else MODEL), 'fallback': [m for _, m, _ in _chain()[1:]], 'last': LAST['provider'], 'primary_error': LAST['err'], 'key': bool(KEY), 'timing': LAST.get('timing', {})}
 
 @app.get('/books')
 def books(): return [{'id': b['id'], 'title': b['title'], 'author': b.get('author', ''), 'source': b.get('source', ''), 'pages': len(b['pages']), 'version': b.get('_v', 0)} for b in BOOKS.values()]

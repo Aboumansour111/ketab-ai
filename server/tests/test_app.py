@@ -127,9 +127,9 @@ def test_ask_sources_and_context(client, m):
     assert 'کتاب زکات' in m._calls[-1]
 
 
-def test_provider_order_gemini_then_alt_then_free(monkeypatch):
+def test_provider_order_free_first_then_gemini(monkeypatch):
     monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
-    for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODEL': 'free-model',
+    for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'glm-x,gemma-x',
                  'ALT_BASE_URL': 'https://a/v1', 'ALT_API_KEY': 'k2', 'ALT_MODEL': 'alt-model', 'GEMINI_API_KEY': 'k3'}.items():
         monkeypatch.setenv(k, v)
     import app
@@ -137,17 +137,38 @@ def test_provider_order_gemini_then_alt_then_free(monkeypatch):
     tried = []
     def fake_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None, timeout=90):
         tried.append(model or app.ALT_MODEL)
-        if model == 'free-model': return 'از رایگان'
+        if model == 'openrouter/free': return 'از روتر رایگان'
         raise ValueError('down')
     monkeypatch.setattr(app, 'gen_alt', fake_alt)
     monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: (_ for _ in ()).throw(ValueError('down')))
-    assert app.gen('s', 'p') == 'از رایگان'
-    assert tried == ['alt-model', 'free-model'] and app.LAST['provider'] == 'free-model'
-    def fail_alt(*a, **k): raise ValueError('down')
-    monkeypatch.setattr(app, 'gen_alt', fail_alt)
+    assert app.gen('s', 'p') == 'از روتر رایگان'
+    assert tried == ['glm-x', 'gemma-x', 'alt-model', 'openrouter/free'] and app.LAST['provider'] == 'openrouter/free'
+    tried.clear()
+    def glm_ok(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None, timeout=90):
+        tried.append(model or app.ALT_MODEL); return 'از GLM'
+    monkeypatch.setattr(app, 'gen_alt', glm_ok)
+    assert app.gen('s', 'p') == 'از GLM' and app.LAST['provider'] == 'glm-x' and tried == ['glm-x']
+    for k in ('PRIMARY_BASE_URL', 'PRIMARY_API_KEY', 'PRIMARY_MODELS', 'ALT_BASE_URL', 'ALT_API_KEY', 'ALT_MODEL'):
+        monkeypatch.delenv(k)
+
+
+def test_free_model_429_skips_to_gemini(monkeypatch):
+    monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
+    for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'glm-x',
+                 'GEMINI_API_KEY': 'k3'}.items():
+        monkeypatch.setenv(k, v)
+    import app
+    app = importlib.reload(app)
+    calls = []
+    def quota_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None, timeout=90):
+        calls.append(model); raise ValueError('429 Too Many Requests')
+    monkeypatch.setattr(app, 'gen_alt', quota_alt)
     monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: 'از جمینای')
-    assert app.gen('s', 'p') == 'از جمینای' and app.LAST['provider'] == app.MODEL
-    for k in ('PRIMARY_BASE_URL', 'PRIMARY_API_KEY', 'PRIMARY_MODEL', 'ALT_BASE_URL', 'ALT_API_KEY', 'ALT_MODEL'):
+    assert app.gen('s', 'p') == 'از جمینای'
+    assert app.LAST['skip'].get('pri:glm-x', 0) > 0
+    app.gen('s', 'p')  # glm-x کنار گذاشته شده؛ Gemini بی‌درنگ جواب می‌دهد
+    assert calls == ['glm-x']
+    for k in ('PRIMARY_BASE_URL', 'PRIMARY_API_KEY', 'PRIMARY_MODELS'):
         monkeypatch.delenv(k)
 
 
@@ -163,7 +184,7 @@ def test_gemini_timeout_skips_provider(monkeypatch):
     monkeypatch.setattr(app, 'gen_alt', lambda *a, **k: 'از پشتیبان')
     app.ALT_KEY = app.ALT_BASE = app.ALT_MODEL = 'x'
     assert app.gen('s', 'p') == 'از پشتیبان'
-    assert app.LAST.get('gemini_skip', 0) > 0
+    assert app.LAST['skip'].get('gemini:' + app.MODEL, 0) > 0
     app.gen('s', 'p')  # Gemini کنار گذاشته شده؛ دوباره صدا زده نمی‌شود
     assert len(calls) == 1
 
