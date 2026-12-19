@@ -129,7 +129,7 @@ def test_ask_sources_and_context(client, m):
 
 def test_provider_order_free_first_then_gemini(monkeypatch):
     monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
-    for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'glm-x,gemma-x',
+    for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'ds-a:free,ds-b:free',
                  'ALT_BASE_URL': 'https://a/v1', 'ALT_API_KEY': 'k2', 'ALT_MODEL': 'alt-model', 'GEMINI_API_KEY': 'k3'}.items():
         monkeypatch.setenv(k, v)
     import app
@@ -137,24 +137,23 @@ def test_provider_order_free_first_then_gemini(monkeypatch):
     tried = []
     def fake_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None, timeout=90):
         tried.append(model or app.ALT_MODEL)
-        if model == 'openrouter/free': return 'از روتر رایگان'
+        if model == 'ds-b:free': return 'از دیپ‌سیک دوم'
         raise ValueError('down')
     monkeypatch.setattr(app, 'gen_alt', fake_alt)
     monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: (_ for _ in ()).throw(ValueError('down')))
-    assert app.gen('s', 'p') == 'از روتر رایگان'
-    assert tried == ['glm-x', 'gemma-x', 'alt-model', 'openrouter/free'] and app.LAST['provider'] == 'openrouter/free'
+    assert app.gen('s', 'p') == 'از دیپ‌سیک دوم'
+    assert tried == ['ds-a:free', 'ds-b:free'] and app.LAST['provider'] == 'ds-b:free'
+    # حالت JSON: مدل‌های deepseek رد می‌شوند و Gemini جواب می‌دهد
     tried.clear()
-    def glm_ok(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None, timeout=90):
-        tried.append(model or app.ALT_MODEL); return 'از GLM'
-    monkeypatch.setattr(app, 'gen_alt', glm_ok)
-    assert app.gen('s', 'p') == 'از GLM' and app.LAST['provider'] == 'glm-x' and tried == ['glm-x']
+    monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: '["x"]')
+    assert app.gen('s', 'p', json_mode=True) == '["x"]' and tried == []
     for k in ('PRIMARY_BASE_URL', 'PRIMARY_API_KEY', 'PRIMARY_MODELS', 'ALT_BASE_URL', 'ALT_API_KEY', 'ALT_MODEL'):
         monkeypatch.delenv(k)
 
 
 def test_free_model_429_skips_to_gemini(monkeypatch):
     monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
-    for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'glm-x',
+    for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'ds-a:free',
                  'GEMINI_API_KEY': 'k3'}.items():
         monkeypatch.setenv(k, v)
     import app
@@ -165,9 +164,9 @@ def test_free_model_429_skips_to_gemini(monkeypatch):
     monkeypatch.setattr(app, 'gen_alt', quota_alt)
     monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: 'از جمینای')
     assert app.gen('s', 'p') == 'از جمینای'
-    assert app.LAST['skip'].get('pri:glm-x', 0) > 0
-    app.gen('s', 'p')  # glm-x کنار گذاشته شده؛ Gemini بی‌درنگ جواب می‌دهد
-    assert calls == ['glm-x']
+    assert app.LAST['skip'].get('pri:ds-a:free', 0) > 0
+    app.gen('s', 'p')  # ds-a کنار گذاشته شده؛ Gemini بی‌درنگ جواب می‌دهد
+    assert calls == ['ds-a:free']
     for k in ('PRIMARY_BASE_URL', 'PRIMARY_API_KEY', 'PRIMARY_MODELS'):
         monkeypatch.delenv(k)
 

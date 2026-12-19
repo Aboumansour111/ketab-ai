@@ -152,21 +152,21 @@ def _skippable(e):
     err = _err(e).lower()
     return isinstance(e, httpx.TimeoutException) or 'timeout' in err or '429' in err or '503' in err
 
-def _chain():
-    # ترتیب: مدل‌های رایگان توکن OpenRouter (GLM 5.3، بعد Gemma 4) ← Gemini مستقیم ← ALT ← روتر رایگان OpenRouter.
-    # وقتی سهمیهٔ روزانهٔ رایگان تمام شود (429)، آن مدل ۳۰ دقیقه کنار گذاشته می‌شود و Gemini جواب می‌دهد.
+def _chain(json_mode=False):
+    # ترتیب: مدل‌های رایگان Sandbase (DeepSeek) ← Gemini مستقیم ← ALT.
+    # وقتی سهمیهٔ رایگان تمام شود (429) آن مدل ۳۰ دقیقه کنار گذاشته می‌شود و Gemini جواب می‌دهد.
+    # برای گسترش پرسش (JSON) DeepSeek کنار گذاشته می‌شود؛ Gemini JSON مطمئن‌تری می‌دهد.
     stages = []
-    pri = [m.strip() for m in os.environ.get('PRIMARY_MODELS', '').split(',') if m.strip()] or ['z-ai/glm-5.3:free', 'google/gemma-4-31b-it:free']
+    pri = [m.strip() for m in os.environ.get('PRIMARY_MODELS', '').split(',') if m.strip()] or ['deepseek/deepseek-v4.1-flash-1214:free', 'deepseek/deepseek-v4.1-flash:free']
     if PRI_KEY and PRI_BASE:
-        stages += [('pri', m, 15) for m in pri]
+        stages += [('pri', m, 15) for m in pri if not (json_mode and 'deepseek' in m.lower())]
     if KEY: stages.append(('gemini', MODEL, 30))
     if ALT_KEY and ALT_BASE and ALT_MODEL: stages.append(('alt', ALT_MODEL, 8))
-    if PRI_KEY and PRI_BASE: stages.append(('pri', 'openrouter/free', 15))
     return stages
 
 def gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
     skips = LAST.setdefault('skip', {})
-    for kind, model, timeout in _chain():
+    for kind, model, timeout in _chain(json_mode):
         key = f'{kind}:{model}'
         if time.time() < skips.get(key, 0): continue
         try:
@@ -179,7 +179,8 @@ def gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
             LAST['provider'] = model; return t
         except Exception as e:
             LAST['err'] = _err(e); print(f'{key} failed:', LAST['err'], flush=True)
-            if '429' in LAST['err']: skips[key] = time.time() + 1800
+            if '404' in LAST['err']: skips[key] = time.time() + 3600
+            elif '429' in LAST['err']: skips[key] = time.time() + 1800
             elif _skippable(e): skips[key] = time.time() + 600
     if not (KEY or ALT_KEY or PRI_KEY): raise HTTPException(503, 'کلید هوش مصنوعی روی سرور تنظیم نشده.')
     raise HTTPException(502, 'هوش مصنوعی فعلاً در دسترس نیست؛ نتایج جستجو را ببینید.')
