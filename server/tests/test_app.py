@@ -127,7 +127,7 @@ def test_ask_sources_and_context(client, m):
     assert 'کتاب زکات' in m._calls[-1]
 
 
-def test_provider_order_alt_then_gemini_then_free(monkeypatch):
+def test_provider_order_gemini_then_alt_then_free(monkeypatch):
     monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
     for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODEL': 'free-model',
                  'ALT_BASE_URL': 'https://a/v1', 'ALT_API_KEY': 'k2', 'ALT_MODEL': 'alt-model', 'GEMINI_API_KEY': 'k3'}.items():
@@ -149,3 +149,36 @@ def test_provider_order_alt_then_gemini_then_free(monkeypatch):
     assert app.gen('s', 'p') == 'از جمینای' and app.LAST['provider'] == app.MODEL
     for k in ('PRIMARY_BASE_URL', 'PRIMARY_API_KEY', 'PRIMARY_MODEL', 'ALT_BASE_URL', 'ALT_API_KEY', 'ALT_MODEL'):
         monkeypatch.delenv(k)
+
+
+def test_gemini_timeout_skips_provider(monkeypatch):
+    monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
+    monkeypatch.setenv('GEMINI_API_KEY', 'k3')
+    import app, httpx
+    app = importlib.reload(app)
+    calls = []
+    def slow_gemini(*a, **k):
+        calls.append(1); raise httpx.ReadTimeout('slow')
+    monkeypatch.setattr(app, 'gen_gemini', slow_gemini)
+    monkeypatch.setattr(app, 'gen_alt', lambda *a, **k: 'از پشتیبان')
+    app.ALT_KEY = app.ALT_BASE = app.ALT_MODEL = 'x'
+    assert app.gen('s', 'p') == 'از پشتیبان'
+    assert app.LAST.get('gemini_skip', 0) > 0
+    app.gen('s', 'p')  # Gemini کنار گذاشته شده؛ دوباره صدا زده نمی‌شود
+    assert len(calls) == 1
+
+
+def test_expand_skipped_on_strong_direct_match(client, m, monkeypatch):
+    called = []
+    monkeypatch.setattr(m, 'expand', lambda q: called.append(q) or [])
+    monkeypatch.setattr(m, 'search', lambda q, k=6, book=None: [{'book': 'b2', 'title': 'کتاب زکات', 'page': 1, 'score': 9.5, 'text': 'زکات گندم'}])
+    hits = m.retrieve('زکات گندم')
+    assert hits and not called
+    assert 'expand_s' not in m.LAST.get('timing', {})
+
+
+def test_health_reports_timing(client, m):
+    m.USER_DAILY = 0; m.GLOBAL_DAILY = 0
+    client.post('/ask', json={'question': 'زکات گندم'})
+    h = client.get('/health').json()
+    assert 'timing' in h and 'gen_s' in h['timing'] and 'total_s' in h['timing']

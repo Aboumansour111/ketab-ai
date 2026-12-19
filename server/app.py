@@ -1,4 +1,7 @@
-import os, re, json, math, glob, time, sqlite3, hashlib, collections, urllib.request
+import os, re, json, math, glob, time, sqlite3, hashlib, collections
+import httpx
+
+HTTP = httpx.Client(timeout=httpx.Timeout(60.0, connect=10.0))  # اتصال پایدار؛ برای هر فراخوانی TLS تازه ساخته نمی‌شود
 from fastapi import FastAPI, HTTPException, Header, Query
 from pydantic import BaseModel
 
@@ -107,7 +110,7 @@ SYSTEM = (
     '۴) اگر متن‌ها برای پاسخ یا استدلال کافی نبود، صریح بگو در این کتاب‌ها پیدا نشد؛ حدس نزن.\n'
     'پاسخ فارسی، روان، اول جمع‌بندی کوتاه و بعد توضیح باشد.')
 
-EXPAND = ('برای جستجوی کلیدواژه‌ای در کتاب‌های فقهی و تاریخی شیعه، از پرسش کاربر ۴ تا ۷ عبارت جستجوی کوتاه بساز: '
+EXPAND = ('برای جستجوی کلیدواژه‌ای در کتاب‌های فقهی و تاریخی شیعه، از پرسش کاربر ۳ تا ۴ عبارت جستجوی کوتاه بساز: '
           'مفاهیم فقهی/تاریخی مرتبط، مترادف‌ها، و اصطلاحات کتابی (مثلاً «بچه ۱۴ ساله نماز» → «بلوغ»، «سن بلوغ پسر»، «نشانه‌های بلوغ»، «تکلیف»، «نماز کودک»، «احتلام»). '
           'فقط یک آرایه JSON از رشته‌ها برگردان.')
 
@@ -118,9 +121,10 @@ def gen_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, mo
     if 'deepseek' in model.lower() and os.environ.get('PRIMARY_THINKING', 'off') == 'off':
         body['thinking'] = {'type': 'disabled'}  # بدون استدلال: سریع‌تر و توکن کمتر
         body['max_tokens'] = max_tokens + 500
-    req = urllib.request.Request(base + '/chat/completions', data=json.dumps(body).encode(),
-                                 headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key, 'User-Agent': 'curl/8.5.0'})
-    r = json.load(urllib.request.urlopen(req, timeout=timeout))
+    resp = HTTP.post(base + '/chat/completions', json=body, timeout=timeout,
+                     headers={'Authorization': 'Bearer ' + key, 'User-Agent': 'curl/8.5.0'})
+    resp.raise_for_status()
+    r = resp.json()
     t = (r['choices'][0]['message'].get('content') or '').strip()
     if not t: raise ValueError('empty')
     if json_mode:
@@ -129,30 +133,37 @@ def gen_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, mo
         t = m.group(0)
     return t
 
-def gen_gemini(system, prompt, max_tokens, temp, json_mode):
+def gen_gemini(system, prompt, max_tokens, temp, json_mode, timeout=30):
     cfg = {'temperature': temp, 'maxOutputTokens': max_tokens}
     if json_mode: cfg['responseMimeType'] = 'application/json'
     body = {'systemInstruction': {'parts': [{'text': system}]}, 'contents': [{'role': 'user', 'parts': [{'text': prompt}]}], 'generationConfig': cfg}
-    req = urllib.request.Request(f'https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent',
-                                 data=json.dumps(body).encode(), headers={'Content-Type': 'application/json', 'x-goog-api-key': KEY})
-    r = json.load(urllib.request.urlopen(req, timeout=60))
+    resp = HTTP.post(f'https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent',
+                     json=body, timeout=timeout, headers={'x-goog-api-key': KEY})
+    resp.raise_for_status()
+    r = resp.json()
     return r['candidates'][0]['content']['parts'][0]['text']
 
 LAST = {'provider': '', 'err': ''}
 def _err(e): return (repr(e) + ' ' + (e.read()[:200].decode('utf-8','replace') if hasattr(e, 'read') else ''))[:300]
+def _skippable(e):
+    err = _err(e).lower()
+    return isinstance(e, httpx.TimeoutException) or 'timeout' in err or '429' in err or '503' in err
+
 def gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
-    # ترتیب: Gemini (سریع) ← Gemini lite ← DeepSeek رایگان (فقط پشتیبان آخر، چون صفش کند است)
-    if ALT_KEY and ALT_BASE and ALT_MODEL and time.time() > LAST.get('alt_skip', 0):
-        try:
-            t = gen_alt(system, prompt, max_tokens, temp, json_mode, timeout=25); LAST['provider'] = ALT_MODEL; return t
-        except Exception as e:
-            LAST['err'] = _err(e); print('alt failed:', LAST['err'], flush=True)
-            if '429' in LAST['err'] or '503' in LAST['err']: LAST['alt_skip'] = time.time() + 600  # سهمیه/شلوغی: ۱۰ دقیقه سراغش نرو
-    if KEY:
+    # ترتیب: Gemini مستقیم (سریع‌ترین مسیر واقعی) ← ALT (سقف ۸ ثانیه) ← DeepSeek رایگان (فقط پشتیبان آخر، چون صفش کند است)
+    # تایم‌اوت هم مثل 429/503 ارائه‌دهنده را مدتی کنار می‌گذارد تا هر پرسش جریمهٔ انتظار ندهد.
+    if KEY and time.time() > LAST.get('gemini_skip', 0):
         try:
             t = gen_gemini(system, prompt, max_tokens, temp, json_mode); LAST['provider'] = MODEL; return t
         except Exception as e:
             LAST['err'] = _err(e); print('gemini failed:', LAST['err'], flush=True)
+            if _skippable(e): LAST['gemini_skip'] = time.time() + 300
+    if ALT_KEY and ALT_BASE and ALT_MODEL and time.time() > LAST.get('alt_skip', 0):
+        try:
+            t = gen_alt(system, prompt, max_tokens, temp, json_mode, timeout=8); LAST['provider'] = ALT_MODEL; return t
+        except Exception as e:
+            LAST['err'] = _err(e); print('alt failed:', LAST['err'], flush=True)
+            if _skippable(e): LAST['alt_skip'] = time.time() + 600
     if PRI_KEY and PRI_BASE and PRI_MODEL and not json_mode:
         try:
             t = gen_alt(system, prompt, max_tokens, temp, json_mode, PRI_BASE, PRI_KEY, PRI_MODEL, 60); LAST['provider'] = PRI_MODEL; return t
@@ -164,13 +175,19 @@ def gen(system, prompt, max_tokens=900, temp=0.2, json_mode=False):
 def expand(q):
     try:
         x = json.loads(gen(EXPAND, q, 200, 0, True))
-        return [str(i) for i in x if isinstance(i, str)][:7]
+        return [str(i) for i in x if isinstance(i, str)][:3]
     except Exception:
         return []
 
 def retrieve(q, book=None, k=10):
     """جستجوی ترکیبی: پرسش اصلی + عبارت‌های گسترش‌یافته، ادغام با Reciprocal Rank Fusion"""
-    lists = [search(q, 15, book)] + [search(e, 8, book) for e in expand(q)]
+    t0 = time.time(); direct = search(q, 15, book); LAST['timing'] = {'search_s': round(time.time() - t0, 2)}
+    # اگر جستجوی مستقیم نتیجهٔ قوی دارد، فراخوانی گسترش (یک رفت‌وبرگشت کامل مدل) لازم نیست.
+    if direct and direct[0]['score'] >= 6.0:
+        lists = [direct]
+    else:
+        t0 = time.time(); exps = expand(q); LAST['timing']['expand_s'] = round(time.time() - t0, 2)
+        lists = [direct] + [search(e, 8, book) for e in exps]
     score, item = {}, {}
     for li, hits in enumerate(lists):
         w = 1.5 if li == 0 else 1.0
@@ -185,7 +202,7 @@ def gemini(prompt):
 app = FastAPI(title='Ketab AI')
 
 @app.get('/health')
-def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': ALT_MODEL or MODEL or PRI_MODEL, 'fallback': [m for m in (MODEL, PRI_MODEL) if m and m != (ALT_MODEL or MODEL or PRI_MODEL)], 'last': LAST['provider'], 'primary_error': LAST['err'], 'key': bool(KEY)}
+def health(): return {'ok': True, 'books': len(BOOKS), 'chunks': len(CHUNKS), 'model': MODEL if KEY else (ALT_MODEL or PRI_MODEL), 'fallback': [m for m in (ALT_MODEL, PRI_MODEL) if m and m != MODEL], 'last': LAST['provider'], 'primary_error': LAST['err'], 'key': bool(KEY), 'timing': LAST.get('timing', {})}
 
 @app.get('/books')
 def books(): return [{'id': b['id'], 'title': b['title'], 'author': b.get('author', ''), 'source': b.get('source', ''), 'pages': len(b['pages']), 'version': b.get('_v', 0)} for b in BOOKS.values()]
@@ -213,7 +230,9 @@ def ask(a: Ask, x_device_id: str = Header('anon')):
     hits = retrieve(q, a.book)
     if not hits: return {'answer': 'در کتاب‌ها مطلبی درباره این پرسش پیدا نشد.', 'sources': [], 'remaining': left}
     ctx = '\n\n'.join(f"[{x['title']}، صفحه {x['page']}]\n{x['text']}" for x in hits)
-    ans = gemini(f'متن‌های کتاب:\n{ctx}\n\nپرسش: {q}')
+    t0 = time.time(); ans = gemini(f'متن‌های کتاب:\n{ctx}\n\nپرسش: {q}')
+    LAST.setdefault('timing', {})['gen_s'] = round(time.time() - t0, 2)
+    LAST['timing']['total_s'] = round(LAST['timing'].get('search_s', 0) + LAST['timing'].get('expand_s', 0) + LAST['timing']['gen_s'], 2)
     src = [{'book': x['book'], 'title': x['title'], 'page': x['page']} for x in hits]
     db.execute('insert or replace into cache values(?,?,?,?)', (h, ans, json.dumps(src, ensure_ascii=False), int(time.time()))); db.commit()
     return {'answer': ans, 'sources': src, 'remaining': left}
