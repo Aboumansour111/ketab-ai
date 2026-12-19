@@ -129,7 +129,7 @@ def test_ask_sources_and_context(client, m):
 
 def test_provider_order_free_first_then_gemini(monkeypatch):
     monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
-    for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'ds-a:free,ds-b:free',
+    for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'deepseek-a:free,deepseek-b:free',
                  'ALT_BASE_URL': 'https://a/v1', 'ALT_API_KEY': 'k2', 'ALT_MODEL': 'alt-model', 'GEMINI_API_KEY': 'k3'}.items():
         monkeypatch.setenv(k, v)
     import app
@@ -137,12 +137,12 @@ def test_provider_order_free_first_then_gemini(monkeypatch):
     tried = []
     def fake_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None, timeout=90):
         tried.append(model or app.ALT_MODEL)
-        if model == 'ds-b:free': return 'از دیپ‌سیک دوم'
+        if model == 'deepseek-b:free': return 'از دیپ‌سیک دوم'
         raise ValueError('down')
     monkeypatch.setattr(app, 'gen_alt', fake_alt)
     monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: (_ for _ in ()).throw(ValueError('down')))
     assert app.gen('s', 'p') == 'از دیپ‌سیک دوم'
-    assert tried == ['ds-a:free', 'ds-b:free'] and app.LAST['provider'] == 'ds-b:free'
+    assert tried == ['deepseek-a:free', 'deepseek-b:free'] and app.LAST['provider'] == 'deepseek-b:free'
     # حالت JSON: مدل‌های deepseek رد می‌شوند و Gemini جواب می‌دهد
     tried.clear()
     monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: '["x"]')
