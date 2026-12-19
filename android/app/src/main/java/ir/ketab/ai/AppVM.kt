@@ -126,10 +126,11 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     fun ask(q: String) {
         val t = q.trim(); if (t.isEmpty() || thinking) return
         val book = scope
+        val turns = recentTurns(messages, book, System.currentTimeMillis())
         messages += Msg(true, t, ts = System.currentTimeMillis(), book = book); thinking = true
         persist()
         viewModelScope.launch {
-            runCatching { Api.ask(t, book) }
+            runCatching { Api.ask(t, book, turns) }
                 .onSuccess { r ->
                     val now = System.currentTimeMillis()
                     val src = r.sources.distinctBy { it.book to it.page }

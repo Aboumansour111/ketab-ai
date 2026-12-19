@@ -17,6 +17,7 @@ BOOKS = [
 @pytest.fixture()
 def m(monkeypatch):
     monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
+    monkeypatch.setenv('KETAB_BOOKS', tempfile.mkdtemp())
     monkeypatch.delenv('GEMINI_API_KEY', raising=False)
     import app
     app = importlib.reload(app)
@@ -41,9 +42,24 @@ def test_norm_unifies_arabic_letters(m):
     assert m.norm('فاطمة') == m.norm('فاطمه')
     assert m.norm('علي') == m.norm('علی')
 
-def test_norm_strips_zwnj_and_diacritics(m):
-    assert m.norm('می‌گوید') == 'میگوید'
+def test_norm_zwnj_and_diacritics(m):
+    assert m.terms('می‌گوید') == m.terms('می گوید')
     assert m.norm('سَلام') == m.norm('سلام')
+
+def test_norm_keeps_distinct_words(m):
+    # نسخهٔ قبلی «ال» را وسط کلمه هم حذف می‌کرد: عالم=علم، قال→قل، الله→له
+    assert m.terms('عالم') != m.terms('علم')
+    assert m.terms('بالغ') != m.terms('بلغ')
+    assert 'قال' in m.terms('قال') and 'الله' in m.terms('الله') and 'له' not in m.terms('الله')
+
+def test_plural_and_article_forms(m):
+    assert 'نماز' in m.terms('نمازها') and 'نماز' in m.terms('نماز‌های')
+    assert 'امام' in m.terms('امامان')
+    assert 'علم' in m.terms('العلم')
+
+def test_search_matches_plural(m):
+    hits = m.search('نمازها')
+    assert hits and hits[0]['book'] == 'b1'
 
 def test_index_built(m):
     assert len(m.BOOKS) == 2
@@ -129,6 +145,7 @@ def test_ask_sources_and_context(client, m):
 
 def test_provider_order_gemini_first(monkeypatch):
     monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
+    monkeypatch.setenv('KETAB_BOOKS', tempfile.mkdtemp())
     for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'deepseek-a:free,deepseek-b:free',
                  'ALT_BASE_URL': 'https://a/v1', 'ALT_API_KEY': 'k2', 'ALT_MODEL': 'alt-model', 'GEMINI_API_KEY': 'k3'}.items():
         monkeypatch.setenv(k, v)
@@ -151,6 +168,7 @@ def test_provider_order_gemini_first(monkeypatch):
 
 def test_free_model_429_skips_to_next(monkeypatch):
     monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
+    monkeypatch.setenv('KETAB_BOOKS', tempfile.mkdtemp())
     for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'deepseek-a:free,deepseek-b:free',
                  'GEMINI_API_KEY': 'k3'}.items():
         monkeypatch.setenv(k, v)
@@ -173,6 +191,7 @@ def test_free_model_429_skips_to_next(monkeypatch):
 
 def test_gemini_timeout_skips_provider(monkeypatch):
     monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
+    monkeypatch.setenv('KETAB_BOOKS', tempfile.mkdtemp())
     monkeypatch.setenv('GEMINI_API_KEY', 'k3')
     import app, httpx
     app = importlib.reload(app)
@@ -188,13 +207,61 @@ def test_gemini_timeout_skips_provider(monkeypatch):
     assert len(calls) == 1
 
 
-def test_expand_skipped_on_strong_direct_match(client, m, monkeypatch):
+def test_expand_skipped_on_full_coverage(client, m, monkeypatch):
     called = []
-    monkeypatch.setattr(m, 'expand', lambda q: called.append(q) or [])
-    monkeypatch.setattr(m, 'search', lambda q, k=6, book=None: [{'book': 'b2', 'title': 'کتاب زکات', 'page': 1, 'score': 9.5, 'text': 'زکات گندم'}])
-    hits = m.retrieve('زکات گندم')
-    assert hits and not called
+    monkeypatch.setattr(m, 'expand', lambda q, h=None: called.append(q) or (q, []))
+    sq, hits = m.retrieve('زکات گندم جو')
+    assert hits and hits[0]['book'] == 'b2' and not called and sq == 'زکات گندم جو'
     assert 'expand_s' not in m.LAST.get('timing', {})
+
+def test_expand_used_on_partial_coverage(m, monkeypatch):
+    called = []
+    monkeypatch.setattr(m, 'expand', lambda q, h=None: called.append(q) or (q, ['بلوغ']))
+    m.retrieve('بچه چهارده ساله نماز بخواند')
+    assert called
+
+def test_followup_rewritten_with_history(client, m, monkeypatch):
+    seen = []
+    def fake_expand(q, h=None):
+        seen.append(h); return 'زکات گندم چه شرطی دارد؟', ['زکات گندم']
+    monkeypatch.setattr(m, 'expand', fake_expand)
+    m.USER_DAILY = 0; m.GLOBAL_DAILY = 0
+    r = client.post('/ask', json={'question': 'شرطش چیه؟', 'history': [{'q': 'زکات به گندم تعلق می‌گیرد؟', 'a': 'بله'}]}).json()
+    assert seen and seen[0][0]['q'].startswith('زکات')
+    assert r['question'] == 'زکات گندم چه شرطی دارد؟'
+    assert any(s['book'] == 'b2' for s in r['sources'])
+    assert 'گفتگوی قبلی' in m._calls[-1]
+
+def test_cite_converts_numbers_and_filters_sources(m):
+    ps = [{'book': 'b1', 'title': 'کتاب نماز', 'pages': [1], 'chapter': '', 'text': '', 'author': ''},
+          {'book': 'b2', 'title': 'کتاب زکات', 'pages': [3, 4], 'chapter': '', 'text': '', 'author': ''}]
+    ans, src = m.cite('زکات بر گندم است [۲]. شماره‌ی ساختگی [9].', ps)
+    assert '(کتاب زکات، ص ۳–۴)' in ans and '[' not in ans
+    assert src == [{'book': 'b2', 'title': 'کتاب زکات', 'page': 3}]
+
+def test_cite_fallback_validates_page_refs(m):
+    ps = [{'book': 'b1', 'title': 'کتاب نماز', 'pages': [1], 'chapter': '', 'text': '', 'author': ''}]
+    _, src = m.cite('نماز واجب است (کتاب نماز، ص ۱) و (کتاب نماز، ص ۹۹).', ps)
+    assert src == [{'book': 'b1', 'title': 'کتاب نماز', 'page': 1}]
+
+def test_passages_include_neighbors_across_pages(m):
+    m.build_index([{'id': 'c', 'title': 'ک', 'pages': [{'page': 1, 'text': 'الف ' * 130}, {'page': 2, 'text': 'هدف ویژه'}, {'page': 3, 'text': 'ادامه ' * 130}]}])
+    hits = m.search('هدف ویژه')
+    ps = m.passages(hits)
+    assert ps[0]['pages'] == [1, 2, 3]
+
+def test_cache_key_changes_with_prompt_and_books(m):
+    k1 = m.cache_key('نماز', None)
+    m.PROMPT_VER = 'other'
+    assert m.cache_key('نماز', None) != k1
+
+def test_quota_not_consumed_when_model_fails(client, m, monkeypatch):
+    m.USER_DAILY = 3
+    def boom(*a, **k): raise m.HTTPException(502, 'down')
+    monkeypatch.setattr(m, 'gen', boom)
+    h = {'X-Device-Id': 'd9'}
+    assert client.post('/ask', json={'question': 'نماز'}, headers=h).status_code == 502
+    assert client.get('/quota', headers=h).json()['remaining'] == 3
 
 
 def test_health_reports_timing(client, m):

@@ -88,4 +88,26 @@ class AppTests {
         assertEquals(listOf("b"), filterBooks(books, "", "امام", false) { false }.map { it.id })
         assertEquals(listOf("b"), filterBooks(books, "", null, true) { it == "b" }.map { it.id })
     }
+
+    @Test fun recentTurnsKeepsLastPairsSameBook() {
+        val now = 10_000_000L
+        val msgs = listOf(
+            Msg(true, "س۱", ts = now - 100, book = null), Msg(false, "ج۱", ts = now - 90, book = null),
+            Msg(true, "س۲", ts = now - 50, book = null), Msg(false, "خطا", error = true, ts = now - 40, book = null),
+            Msg(true, "س۳", ts = now - 20, book = null), Msg(false, "ج۳ **پررنگ**", ts = now - 10, book = null),
+        )
+        val turns = recentTurns(msgs, null, now)
+        assertEquals(listOf("س۱", "س۳"), turns.map { it.q })
+        assertEquals("ج۳ پررنگ", turns.last().a)
+    }
+
+    @Test fun recentTurnsStopsOnOtherBookOrOld() {
+        val now = 10_000_000L
+        val msgs = listOf(
+            Msg(true, "قدیمی", ts = 1, book = null), Msg(false, "ج", ts = 2, book = null),
+            Msg(true, "دیگر", ts = now - 20, book = "b1"), Msg(false, "ج", ts = now - 10, book = "b1"),
+        )
+        assertTrue(recentTurns(msgs, null, now).isEmpty())
+        assertEquals(1, recentTurns(msgs, "b1", now).size)
+    }
 }

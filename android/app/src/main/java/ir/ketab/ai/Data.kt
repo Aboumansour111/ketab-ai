@@ -20,8 +20,10 @@ import java.util.concurrent.TimeUnit
 @Serializable data class Page(val page: Int, val text: String, val chapter: String = "")
 @Serializable data class Source(val book: String, val title: String, val page: Int)
 @Serializable data class Hit(val book: String, val title: String, val page: Int, val score: Double = 0.0, val text: String)
-@Serializable data class AskReq(val question: String, val book: String? = null)
-@Serializable data class AskRes(val answer: String, val sources: List<Source> = emptyList(), val remaining: Int? = null, val cached: Boolean = false)
+/** یک نوبت قبلی گفتگو؛ سرور با آن پرسش‌های پیگیری («دلیلش چیه؟») را به پرسش مستقل تبدیل می‌کند */
+@Serializable data class Turn(val q: String, val a: String = "")
+@Serializable data class AskReq(val question: String, val book: String? = null, val history: List<Turn> = emptyList())
+@Serializable data class AskRes(val answer: String, val sources: List<Source> = emptyList(), val remaining: Int? = null, val cached: Boolean = false, val question: String? = null)
 @Serializable data class Err(val detail: String = "")
 @Serializable data class QuotaRes(val limit: Int? = null, val remaining: Int? = null)
 @Serializable data class Health(val ok: Boolean = false, val books: Int = 0, val chunks: Int = 0, val model: String = "")
@@ -47,6 +49,23 @@ fun shareText(question: String?, answer: String, sources: List<Source>): String 
         sources.forEach { append("\n• ").append(it.title).append("، ص ").append(it.page.fa()) }
     }
     append("\n\n— کتاب‌یار")
+}
+
+/**
+ * حداکثر [max] نوبت آخر گفتگوی جاری (پرسش + پاسخ موفق) با همان دامنهٔ کتاب و نه قدیمی‌تر از [maxAgeMs]؛
+ * پیام‌های خطا کنار گذاشته می‌شوند. پاسخ‌ها کوتاه می‌شوند تا درخواست سبک بماند.
+ */
+fun recentTurns(msgs: List<Msg>, book: String?, now: Long, max: Int = 3, maxAgeMs: Long = 2 * 60 * 60 * 1000L): List<Turn> {
+    val out = ArrayList<Turn>()
+    var i = msgs.size - 1
+    while (i >= 1 && out.size < max) {
+        val a = msgs[i]; val q = msgs[i - 1]
+        if (!a.user && !a.error && q.user) {
+            if (a.book != book || now - a.ts > maxAgeMs) break
+            out += Turn(q.text.take(300), plain(a.text).take(500)); i -= 2
+        } else i -= 1
+    }
+    return out.reversed()
 }
 
 /** [offline] یعنی اصلاً به سرور نرسیدیم (اینترنت یا سرور در دسترس نیست) */
@@ -79,8 +98,8 @@ object Api {
         json.decodeFromString(call(Request.Builder().url("$base/books/$id/pages?start=$start&count=$count").build()))
     suspend fun search(q: String, book: String? = null): List<Hit> =
         json.decodeFromString(call(Request.Builder().url("$base/search?q=${enc(q)}&k=25" + (book?.let { "&book=$it" } ?: "")).build()))
-    suspend fun ask(q: String, book: String?): AskRes {
-        val body = json.encodeToString(AskReq(q, book)).toRequestBody("application/json".toMediaType())
+    suspend fun ask(q: String, book: String?, history: List<Turn> = emptyList()): AskRes {
+        val body = json.encodeToString(AskReq(q, book, history)).toRequestBody("application/json".toMediaType())
         return json.decodeFromString(call(Request.Builder().url("$base/ask").header("X-Device-Id", deviceId).post(body).build()))
     }
     /** سهمیه باقی‌مانده امروز، بدون مصرف آن */
