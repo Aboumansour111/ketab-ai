@@ -153,14 +153,14 @@ def _skippable(e):
     return isinstance(e, httpx.TimeoutException) or 'timeout' in err or '429' in err or '503' in err
 
 def _chain(json_mode=False):
-    # ترتیب: مدل‌های رایگان Sandbase (DeepSeek) ← Gemini مستقیم ← ALT.
+    # ترتیب (حالت تست سرعت، ۱۹ دسامبر): Gemini مستقیم ← مدل‌های رایگان Sandbase (DeepSeek) ← ALT.
     # وقتی سهمیهٔ رایگان تمام شود (429) آن مدل ۳۰ دقیقه کنار گذاشته می‌شود و Gemini جواب می‌دهد.
     # برای گسترش پرسش (JSON) DeepSeek کنار گذاشته می‌شود؛ Gemini JSON مطمئن‌تری می‌دهد.
     stages = []
     pri = [m.strip() for m in os.environ.get('PRIMARY_MODELS', '').split(',') if m.strip()] or ['deepseek/deepseek-v4.1-flash-1214:free', 'deepseek/deepseek-v4.1-flash:free']
+    if KEY: stages.append(('gemini', MODEL, 30))
     if PRI_KEY and PRI_BASE:
         stages += [('pri', m, 15) for m in pri if not (json_mode and 'deepseek' in m.lower())]
-    if KEY: stages.append(('gemini', MODEL, 30))
     if ALT_KEY and ALT_BASE and ALT_MODEL: stages.append(('alt', ALT_MODEL, 8))
     return stages
 

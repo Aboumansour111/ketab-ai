@@ -127,7 +127,7 @@ def test_ask_sources_and_context(client, m):
     assert 'کتاب زکات' in m._calls[-1]
 
 
-def test_provider_order_free_first_then_gemini(monkeypatch):
+def test_provider_order_gemini_first(monkeypatch):
     monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
     for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'deepseek-a:free,deepseek-b:free',
                  'ALT_BASE_URL': 'https://a/v1', 'ALT_API_KEY': 'k2', 'ALT_MODEL': 'alt-model', 'GEMINI_API_KEY': 'k3'}.items():
@@ -140,33 +140,33 @@ def test_provider_order_free_first_then_gemini(monkeypatch):
         if model == 'deepseek-b:free': return 'از دیپ‌سیک دوم'
         raise ValueError('down')
     monkeypatch.setattr(app, 'gen_alt', fake_alt)
+    monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: 'از جمینای')
+    assert app.gen('s', 'p') == 'از جمینای' and app.LAST['provider'] == app.MODEL and tried == []
     monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: (_ for _ in ()).throw(ValueError('down')))
     assert app.gen('s', 'p') == 'از دیپ‌سیک دوم'
     assert tried == ['deepseek-a:free', 'deepseek-b:free'] and app.LAST['provider'] == 'deepseek-b:free'
-    # حالت JSON: مدل‌های deepseek رد می‌شوند و Gemini جواب می‌دهد
-    tried.clear()
-    monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: '["x"]')
-    assert app.gen('s', 'p', json_mode=True) == '["x"]' and tried == []
     for k in ('PRIMARY_BASE_URL', 'PRIMARY_API_KEY', 'PRIMARY_MODELS', 'ALT_BASE_URL', 'ALT_API_KEY', 'ALT_MODEL'):
         monkeypatch.delenv(k)
 
 
-def test_free_model_429_skips_to_gemini(monkeypatch):
+def test_free_model_429_skips_to_next(monkeypatch):
     monkeypatch.setenv('KETAB_DB', os.path.join(tempfile.mkdtemp(), 'state.db'))
-    for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'ds-a:free',
+    for k, v in {'PRIMARY_BASE_URL': 'https://p/v1', 'PRIMARY_API_KEY': 'k1', 'PRIMARY_MODELS': 'deepseek-a:free,deepseek-b:free',
                  'GEMINI_API_KEY': 'k3'}.items():
         monkeypatch.setenv(k, v)
     import app
     app = importlib.reload(app)
     calls = []
     def quota_alt(system, prompt, max_tokens, temp, json_mode, base=None, key=None, model=None, timeout=90):
-        calls.append(model); raise ValueError('429 Too Many Requests')
+        calls.append(model)
+        if model == 'deepseek-a:free': raise ValueError('429 Too Many Requests')
+        return 'از دیپ‌سیک دوم'
     monkeypatch.setattr(app, 'gen_alt', quota_alt)
-    monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: 'از جمینای')
-    assert app.gen('s', 'p') == 'از جمینای'
-    assert app.LAST['skip'].get('pri:ds-a:free', 0) > 0
-    app.gen('s', 'p')  # ds-a کنار گذاشته شده؛ Gemini بی‌درنگ جواب می‌دهد
-    assert calls == ['ds-a:free']
+    monkeypatch.setattr(app, 'gen_gemini', lambda *a, **k: (_ for _ in ()).throw(ValueError('down')))
+    assert app.gen('s', 'p') == 'از دیپ‌سیک دوم'
+    assert app.LAST['skip'].get('pri:deepseek-a:free', 0) > 0
+    app.gen('s', 'p')  # deepseek-a کنار گذاشته شده؛ مستقیم سراغ دومی می‌رود
+    assert calls == ['deepseek-a:free', 'deepseek-b:free', 'deepseek-b:free']
     for k in ('PRIMARY_BASE_URL', 'PRIMARY_API_KEY', 'PRIMARY_MODELS'):
         monkeypatch.delenv(k)
 
